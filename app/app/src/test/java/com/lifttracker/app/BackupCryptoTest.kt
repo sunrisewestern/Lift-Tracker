@@ -75,6 +75,16 @@ class RemoteBackupTest {
     fun webDavAddressesAreChecked() {
         org.junit.Assert.assertNull(com.lifttracker.app.backup.WebDavConfig.urlProblem("https://nas.local/dav/Lift"))
         org.junit.Assert.assertNotNull(com.lifttracker.app.backup.WebDavConfig.urlProblem("nas.local/dav"))
-        org.junit.Assert.assertEquals("https://x/y/", com.lifttracker.app.backup.WebDavConfig(" https://x/y// ", "", "").folderUrl)
+        org.junit.Assert.assertEquals("https://x/y/LiftTracker/", com.lifttracker.app.backup.WebDavConfig(" https://x/y// ", "", "").folderUrl)
+    }
+
+    @org.junit.Test
+    fun webDavBackupsGoInALiftTrackerFolder() {
+        fun folder(url: String) = com.lifttracker.app.backup.WebDavConfig(url, "", "").folderUrl
+        org.junit.Assert.assertEquals("https://nas.local/dav/LiftTracker/", folder("https://nas.local/dav"))
+        org.junit.Assert.assertEquals("https://nas.local/LiftTracker/", folder("https://nas.local/"))
+        // An address that already points at the folder isn't doubled.
+        org.junit.Assert.assertEquals("https://nas.local/dav/LiftTracker/", folder("https://nas.local/dav/LiftTracker/"))
+        org.junit.Assert.assertEquals("https://nas.local/dav/lifttracker/", folder("https://nas.local/dav/lifttracker"))
     }
 }

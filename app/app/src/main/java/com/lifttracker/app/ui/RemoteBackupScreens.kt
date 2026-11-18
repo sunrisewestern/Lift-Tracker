@@ -38,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lifttracker.app.backup.AutoBackupFrequency
 import com.lifttracker.app.backup.BackupKind
+import com.lifttracker.app.backup.WebDavConfig
 import com.lifttracker.app.viewmodel.LiftTrackerViewModel
 import java.util.Locale
 
@@ -74,14 +75,15 @@ internal fun WebDavBackupCard(viewModel: LiftTrackerViewModel) {
     BackupCard {
         if (!state.hasWebDav || editing) {
             Text(
-                "Keep backups in a folder on your own cloud or NAS (Nextcloud, ownCloud, Synology, any WebDAV server).",
+                "Keep backups on your own cloud or NAS (Nextcloud, ownCloud, Synology, any WebDAV server). " +
+                    "They go in a \"LiftTracker\" folder at this address, created automatically.",
                 color = Muted, fontSize = 12.sp,
             )
             OutlinedTextField(
                 value = url,
                 onValueChange = { url = it },
-                label = { Text("Folder address") },
-                placeholder = { Text("https://cloud.example.com/remote.php/dav/files/me/LiftTracker") },
+                label = { Text("WebDAV address") },
+                placeholder = { Text("https://cloud.example.com/remote.php/dav/files/me") },
                 singleLine = true,
                 keyboardOptions = plainText.copy(keyboardType = KeyboardType.Uri),
                 modifier = Modifier.fillMaxWidth(),
@@ -123,7 +125,7 @@ internal fun WebDavBackupCard(viewModel: LiftTrackerViewModel) {
         } else {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f)) {
-                    Text(state.webDavUrl, color = OnSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(WebDavConfig(state.webDavUrl, "", "").folderUrl, color = OnSurface, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(if (state.webDavUser.isBlank()) "No user name" else "Signed in as ${state.webDavUser}", color = Muted, fontSize = 11.sp)
                 }
                 Chip("Edit") { editing = true }
@@ -235,7 +237,7 @@ internal fun AutoBackupCard(viewModel: LiftTrackerViewModel) {
         Text("Where to", color = Muted, fontSize = 12.sp)
         SettingToggleRow(
             title = "WebDAV folder",
-            subtitle = if (state.hasWebDav) state.webDavUrl else "Set up the WebDAV folder above first",
+            subtitle = if (state.hasWebDav) WebDavConfig(state.webDavUrl, "", "").folderUrl else "Set up the WebDAV folder above first",
             checked = state.autoToWebDav && state.hasWebDav,
             onCheckedChange = { if (state.hasWebDav) viewModel.updateAutoBackup(toWebDav = it) },
         )

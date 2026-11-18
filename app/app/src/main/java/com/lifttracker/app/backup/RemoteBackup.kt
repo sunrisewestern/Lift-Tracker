@@ -27,12 +27,21 @@ import java.time.format.DateTimeFormatter
 import java.util.concurrent.TimeUnit
 import javax.xml.parsers.DocumentBuilderFactory
 
-/** A WebDAV folder (Nextcloud, a NAS, …). [url] is the folder backups are kept in. */
+/**
+ * A WebDAV server (Nextcloud, a NAS, …). [url] is the address the user entered; backups are kept in a
+ * [FOLDER_NAME] folder inside it, which [WebDav.ensureFolder] creates when missing.
+ */
 data class WebDavConfig(val url: String, val user: String, val password: String) {
-    /** Folder URL with exactly one trailing slash. */
-    val folderUrl: String get() = url.trim().trimEnd('/') + "/"
+    /** The LiftTracker folder's URL with exactly one trailing slash. Not doubled when [url] already ends in it. */
+    val folderUrl: String get() {
+        val base = url.trim().trimEnd('/')
+        val last = base.substringAfterLast('/').let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
+        return if (last.equals(FOLDER_NAME, ignoreCase = true)) "$base/" else "$base/$FOLDER_NAME/"
+    }
 
     companion object {
+        const val FOLDER_NAME = "LiftTracker"
+
         /** An error message for a folder address that can't be used, or null when it is fine. */
         fun urlProblem(url: String): String? {
             val u = url.trim()
