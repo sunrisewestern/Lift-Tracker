@@ -127,6 +127,13 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import sh.calvin.reorderable.rememberReorderableLazyListState
+import sh.calvin.reorderable.ReorderableItem
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.draw.shadow
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
@@ -187,6 +194,7 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.zIndex
 import com.lifttracker.app.domain.CustomExerciseCodec
 import com.lifttracker.app.domain.ExerciseDefinition
+import com.lifttracker.app.domain.ExerciseSearch
 import com.lifttracker.app.domain.ExerciseMeasure
 import com.lifttracker.app.domain.MuscleGroup
 import com.lifttracker.app.domain.RepType
@@ -642,13 +650,17 @@ private fun ExerciseActionsMenu(
     }
 }
 
+/** Most rows an exercise picker lists at once; the count line says when there are more. */
+private const val PICKER_MAX_RESULTS = 100
+
 /** Exercise search in a dialog, used to pick the replacement for an exercise. */
 @Composable
 internal fun ExercisePickerDialog(
     title: String,
     exercises: List<ExerciseDefinition>,
     onDismiss: () -> Unit,
-    onSelect: (ExerciseDefinition) -> Unit
+    onSelect: (ExerciseDefinition) -> Unit,
+    otherNames: (ExerciseDefinition) -> List<String> = { emptyList() }
 ) {
     var query by remember { mutableStateOf("") }
     Dialog(onDismissRequest = onDismiss) {
@@ -671,7 +683,8 @@ internal fun ExercisePickerDialog(
                     exercises = exercises,
                     query = query,
                     onQueryChange = { query = it },
-                    onSelectExercise = onSelect
+                    onSelectExercise = onSelect,
+                    otherNames = otherNames
                 )
             }
         }
@@ -702,9 +715,10 @@ private fun ReorderButton(
 
 /**
  * Compact folded-exercise layer for reordering exercises in a workout session or routine.
- * Every exercise collapses into a single-line card that glides smoothly while dragged.
+ * Every exercise collapses into a single-line card. Dragging (the ≡ handle, or a long press anywhere
+ * on the card) works on a local copy, so neighbours glide out of the way without the workout being
+ * rewritten on every step; the new order is saved once when the drag ends.
  */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ReorderExercisesLayer(
     exercises: List<WorkoutExerciseEntry>,
@@ -716,41 +730,35 @@ private fun ReorderExercisesLayer(
     BackHandler(enabled = true) { onDismiss() }
 
     val listState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
-    val currentExercises by rememberUpdatedState(exercises)
-    val currentOnMove by rememberUpdatedState(onMove)
-    var draggingId by remember { mutableStateOf<String?>(null) }
-    var draggingOffsetY by remember { mutableFloatStateOf(0f) }
+    val haptics = LocalHapticFeedback.current
+    var local by remember { mutableStateOf(exercises) }
+    var draggedId by remember { mutableStateOf<String?>(null) }
+    val reorderState = rememberReorderableLazyListState(listState) { from, to ->
+        val fromIdx = local.indexOfFirst { it.id == from.key }
+        val toIdx = local.indexOfFirst { it.id == to.key }
+        if (fromIdx >= 0 && toIdx >= 0) {
+            local = local.toMutableList().apply { add(toIdx, removeAt(fromIdx)) }
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+    val dragging = reorderState.isAnyItemDragging
+    // Take outside changes (the ▲ / ▼ buttons, the watch) except mid-drag.
+    LaunchedEffect(exercises) {
+        if (!dragging) local = exercises
+    }
+    LaunchedEffect(dragging) {
+        if (dragging) return@LaunchedEffect
+        val id = draggedId ?: return@LaunchedEffect
+        draggedId = null
+        val fromIdx = exercises.indexOfFirst { it.id == id }
+        val toIdx = local.indexOfFirst { it.id == id }
+        if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx) onMove(fromIdx, toIdx)
+    }
 
     LaunchedEffect(highlightedExerciseId) {
         val targetIdx = exercises.indexOfFirst { it.id == highlightedExerciseId }
         if (targetIdx >= 0) {
             listState.scrollToItem(targetIdx)
-        }
-    }
-
-    // Auto-scroll while dragging near the top or bottom edge of the folded list.
-    LaunchedEffect(draggingId) {
-        val activeId = draggingId ?: return@LaunchedEffect
-        val edgeThresholdPx = 110f
-        while (isActive && draggingId == activeId) {
-            val layoutInfo = listState.layoutInfo
-            val draggedInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == activeId }
-            if (draggedInfo != null) {
-                val visualTop = draggedInfo.offset + draggingOffsetY
-                val visualBottom = visualTop + draggedInfo.size
-                val viewportStart = layoutInfo.viewportStartOffset
-                val viewportEnd = layoutInfo.viewportEndOffset
-                val scrollBy = when {
-                    visualTop < viewportStart + edgeThresholdPx && listState.canScrollBackward -> -14f
-                    visualBottom > viewportEnd - edgeThresholdPx && listState.canScrollForward -> 14f
-                    else -> 0f
-                }
-                if (scrollBy != 0f) {
-                    listState.scrollBy(scrollBy)
-                }
-            }
-            withFrameNanos { }
         }
     }
 
@@ -776,7 +784,7 @@ private fun ReorderExercisesLayer(
                             fontWeight = FontWeight.ExtraBold
                         )
                         Text(
-                            text = "Drag any folded exercise up or down",
+                            text = "Drag ≡, or long-press an exercise, to move it",
                             color = TextSecondary,
                             fontSize = 11.sp
                         )
@@ -796,231 +804,102 @@ private fun ReorderExercisesLayer(
                     .fillMaxWidth()
                     .weight(1f)
                     .navigationBarsPadding()
-                    .padding(horizontal = 14.dp),
+                    .padding(horizontal = 14.dp)
+                    .testTag("reorder_exercises_list"),
                 contentPadding = PaddingValues(vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Anchors index 0 so swapping the top two exercises never jumps the scroll offset.
-                item(key = "reorder_top_anchor") {
-                    Spacer(modifier = Modifier.height(1.dp))
-                }
                 itemsIndexed(
-                    items = exercises,
+                    items = local,
                     key = { _, item -> item.id }
                 ) { idx, entry ->
-                    val isDragging = draggingId == entry.id
-                    val isHighlighted = entry.id == highlightedExerciseId
-                    val scale by animateFloatAsState(
-                        targetValue = if (isDragging) 1.03f else 1f,
-                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
-                        label = "reorderItemScale"
-                    )
-                    val exDef = findExercise(entry.exerciseId, entry.exerciseTitle)
+                    ReorderableItem(reorderState, key = entry.id) { isDragging ->
+                        val isHighlighted = entry.id == highlightedExerciseId
+                        val elevation by animateDpAsState(
+                            targetValue = if (isDragging) 10.dp else 0.dp,
+                            label = "reorderItemElevation"
+                        )
+                        val exDef = findExercise(entry.exerciseId, entry.exerciseTitle)
+                        val startDrag: (Offset) -> Unit = {
+                            draggedId = entry.id
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        }
 
-                    Card(
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (isDragging || isHighlighted) CardElevated else CardDark
-                        ),
-                        border = BorderStroke(
-                            width = if (isDragging || isHighlighted) 1.5.dp else 1.dp,
-                            color = when {
-                                isDragging -> AccentCyan
-                                isHighlighted -> AccentBlue.copy(alpha = 0.75f)
-                                else -> CardOutline
-                            }
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(if (isDragging) Modifier else Modifier.animateItem())
-                            .zIndex(if (isDragging) 10f else 0f)
-                            .graphicsLayer {
-                                if (isDragging) {
-                                    translationY = draggingOffsetY
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (isDragging || isHighlighted) CardElevated else CardDark
+                            ),
+                            border = BorderStroke(
+                                width = if (isDragging || isHighlighted) 1.5.dp else 1.dp,
+                                color = when {
+                                    isDragging -> AccentCyan
+                                    isHighlighted -> AccentBlue.copy(alpha = 0.75f)
+                                    else -> CardOutline
                                 }
-                                scaleX = scale
-                                scaleY = scale
-                            }
-                            .pointerInput(entry.id) {
-                                var activeDragY = 0f
-                                detectVerticalDragGestures(
-                                    onDragStart = {
-                                        activeDragY = 0f
-                                        draggingId = entry.id
-                                        draggingOffsetY = 0f
-                                    },
-                                    onDragEnd = {
-                                        val startY = activeDragY
-                                        scope.launch {
-                                            Animatable(startY).animateTo(
-                                                targetValue = 0f,
-                                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                                            ) {
-                                                if (draggingId == entry.id) draggingOffsetY = value
-                                            }
-                                            if (draggingId == entry.id) {
-                                                draggingId = null
-                                                draggingOffsetY = 0f
-                                            }
-                                        }
-                                    },
-                                    onDragCancel = {
-                                        val startY = activeDragY
-                                        scope.launch {
-                                            Animatable(startY).animateTo(
-                                                targetValue = 0f,
-                                                animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-                                            ) {
-                                                if (draggingId == entry.id) draggingOffsetY = value
-                                            }
-                                            if (draggingId == entry.id) {
-                                                draggingId = null
-                                                draggingOffsetY = 0f
-                                            }
-                                        }
-                                    }
-                                ) { change, dragAmount ->
-                                    change.consume()
-                                    activeDragY += dragAmount
-
-                                    val visible = listState.layoutInfo.visibleItemsInfo
-                                    val draggedInfo = visible.firstOrNull { it.key == entry.id }
-                                    val currentListIdx = currentExercises.indexOfFirst { it.id == entry.id }
-                                    if (draggedInfo != null && currentListIdx >= 0) {
-                                        val draggedCenterY = draggedInfo.offset + activeDragY + draggedInfo.size / 2f
-                                        val prevInfo = visible.firstOrNull {
-                                            it.index == draggedInfo.index - 1 && it.key != "reorder_top_anchor"
-                                        }
-                                        val nextInfo = visible.firstOrNull { it.index == draggedInfo.index + 1 }
-
-                                        if (prevInfo != null && currentListIdx > 0 &&
-                                            draggedCenterY < prevInfo.offset + prevInfo.size / 2f
-                                        ) {
-                                            currentOnMove(currentListIdx, currentListIdx - 1)
-                                            activeDragY += (draggedInfo.offset - prevInfo.offset).toFloat()
-                                        } else if (nextInfo != null && currentListIdx < currentExercises.lastIndex &&
-                                            draggedCenterY > nextInfo.offset + nextInfo.size / 2f
-                                        ) {
-                                            currentOnMove(currentListIdx, currentListIdx + 1)
-                                            activeDragY -= (nextInfo.offset - draggedInfo.offset).toFloat()
-                                        }
-                                    }
-                                    draggingOffsetY = activeDragY
-                                }
-                            }
-                    ) {
-                        Row(
+                            ),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .shadow(elevation, RoundedCornerShape(12.dp))
+                                .longPressDraggableHandle(onDragStarted = startDrag)
+                                .testTag("reorder_item_${entry.id}")
                         ) {
-                            Box(
+                            Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(if (isDragging) AccentCyan.copy(alpha = 0.2f) else CardElevated)
-                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                                contentAlignment = Alignment.Center
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    text = "≡",
-                                    color = if (isDragging) AccentCyan else TextSecondary,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Bold
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (isDragging) AccentCyan.copy(alpha = 0.2f) else CardElevated)
+                                        .draggableHandle(onDragStarted = startDrag)
+                                        .semantics { contentDescription = "Drag to reorder ${entry.exerciseTitle}" }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "≡",
+                                        color = if (isDragging) AccentCyan else TextSecondary,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                DatasetExerciseImage(
+                                    imagePath = exDef?.imagePath ?: "",
+                                    contentDescription = entry.exerciseTitle,
+                                    modifier = Modifier.size(38.dp)
                                 )
-                            }
-                            DatasetExerciseImage(
-                                imagePath = exDef?.imagePath ?: "",
-                                contentDescription = entry.exerciseTitle,
-                                modifier = Modifier.size(38.dp)
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "${idx + 1}. ${entry.exerciseTitle}",
-                                    color = if (isDragging || isHighlighted) AccentCyan else TextPrimary,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${entry.sets.size} set${if (entry.sets.size == 1) "" else "s"} · Rest ${WorkoutMechanics.formatRest(entry.restTimerSeconds)}",
-                                    color = TextSecondary,
-                                    fontSize = 11.sp,
-                                    maxLines = 1
-                                )
-                            }
-                            if (idx > 0) {
-                                SmallActionChip("▲") { currentOnMove(idx, idx - 1) }
-                            }
-                            if (idx < exercises.lastIndex) {
-                                SmallActionChip("▼") { currentOnMove(idx, idx + 1) }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${idx + 1}. ${entry.exerciseTitle}",
+                                        color = if (isDragging || isHighlighted) AccentCyan else TextPrimary,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${entry.sets.size} set${if (entry.sets.size == 1) "" else "s"} · Rest ${WorkoutMechanics.formatRest(entry.restTimerSeconds)}",
+                                        color = TextSecondary,
+                                        fontSize = 11.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                                if (idx > 0) {
+                                    SmallActionChip("▲") { onMove(idx, idx - 1) }
+                                }
+                                if (idx < local.lastIndex) {
+                                    SmallActionChip("▼") { onMove(idx, idx + 1) }
+                                }
                             }
                         }
                     }
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun DragReorderHandle(
-    itemKey: Any,
-    canMoveUp: Boolean,
-    canMoveDown: Boolean,
-    onMoveUp: () -> Unit,
-    onMoveDown: () -> Unit,
-    onDragOffsetChange: (Float) -> Unit
-) {
-    val stepPx = with(LocalDensity.current) { 52.dp.toPx() }
-    val latestCanUp by rememberUpdatedState(canMoveUp)
-    val latestCanDown by rememberUpdatedState(canMoveDown)
-    val latestMoveUp by rememberUpdatedState(onMoveUp)
-    val latestMoveDown by rememberUpdatedState(onMoveDown)
-    var accumY by remember(itemKey) { mutableFloatStateOf(0f) }
-
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(CardElevated)
-            .pointerInput(itemKey) {
-                detectVerticalDragGestures(
-                    onDragStart = {
-                        accumY = 0f
-                        onDragOffsetChange(0f)
-                    },
-                    onDragEnd = {
-                        accumY = 0f
-                        onDragOffsetChange(0f)
-                    },
-                    onDragCancel = {
-                        accumY = 0f
-                        onDragOffsetChange(0f)
-                    }
-                ) { change, dragAmount ->
-                    change.consume()
-                    accumY += dragAmount
-                    if (accumY < -stepPx && latestCanUp) {
-                        latestMoveUp()
-                        accumY += stepPx
-                    } else if (accumY > stepPx && latestCanDown) {
-                        latestMoveDown()
-                        accumY -= stepPx
-                    }
-                    onDragOffsetChange(accumY)
-                }
-            }
-            .padding(horizontal = 8.dp, vertical = 5.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = "≡",
-            color = TextSecondary,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold
-        )
     }
 }
 
@@ -2858,6 +2737,7 @@ private fun ActiveWorkoutSessionLayer(viewModel: LiftTrackerViewModel) {
                     item {
                         DatasetExercisePickerCard(
                             exercises = viewModel.exercises,
+                            otherNames = viewModel::otherNameTitles,
                             query = pickerQuery,
                             onQueryChange = { pickerQuery = it },
                             onSelectExercise = { def ->
@@ -2939,16 +2819,13 @@ private fun DatasetExercisePickerCard(
     exercises: List<ExerciseDefinition>,
     query: String,
     onQueryChange: (String) -> Unit,
-    onSelectExercise: (ExerciseDefinition) -> Unit
+    onSelectExercise: (ExerciseDefinition) -> Unit,
+    otherNames: (ExerciseDefinition) -> List<String> = { emptyList() }
 ) {
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    val pickerMatches = exercises.filter { def ->
-        query.isBlank() ||
-            def.title.contains(query, ignoreCase = true) ||
-            def.targetMuscle.contains(query, ignoreCase = true) ||
-            def.bodyPart.contains(query, ignoreCase = true)
-    }.take(30)
+    val allMatches = remember(exercises, query) { ExerciseSearch.filter(exercises, query, otherNames) }
+    val pickerMatches = allMatches.take(PICKER_MAX_RESULTS)
 
     Card(
         colors = CardDefaults.cardColors(containerColor = CardElevated),
@@ -2965,7 +2842,7 @@ private fun DatasetExercisePickerCard(
             Spacer(modifier = Modifier.height(8.dp))
             OutlinedTextField(
                 value = query,
-                onValueChange = onQueryChange,
+                onValueChange = { onQueryChange(ExerciseSearch.singleLine(it)) },
                 label = { Text("Search name, muscle, or body part...") },
                 trailingIcon = if (query.isNotEmpty()) {
                     { SearchClearButton { onQueryChange("") } }
@@ -2979,15 +2856,30 @@ private fun DatasetExercisePickerCard(
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .keepCaretVisibleAboveIme(),
+                    .keepCaretVisibleAboveIme()
+                    .testTag("exercise_picker_search"),
                 singleLine = true
             )
             Spacer(modifier = Modifier.height(8.dp))
+            if (query.isNotBlank()) {
+                Text(
+                    text = when {
+                        allMatches.isEmpty() -> "No exercises match \"${query.trim()}\""
+                        allMatches.size > pickerMatches.size ->
+                            "Showing ${pickerMatches.size} of ${allMatches.size} matches. Add a word to narrow it down."
+                        else -> "${allMatches.size} match${if (allMatches.size == 1) "" else "es"}"
+                    },
+                    color = TextSecondary,
+                    fontSize = 11.sp,
+                    modifier = Modifier.testTag("exercise_picker_count")
+                )
+            }
             pickerMatches.forEach { def ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { onSelectExercise(def) }
+                        .testTag("exercise_picker_item_${def.id}")
                         .padding(vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -3280,6 +3172,7 @@ private fun WorkoutExerciseCard(
         ExercisePickerDialog(
             title = "Replace ${entry.exerciseTitle}",
             exercises = viewModel.exercises,
+            otherNames = viewModel::otherNameTitles,
             onDismiss = { showReplacePicker = false },
             onSelect = { def ->
                 viewModel.replaceActiveExercise(exerciseIndex, def)
@@ -3723,17 +3616,14 @@ private fun ExercisesScreen(
     viewModel: LiftTrackerViewModel,
     listState: LazyListState
 ) {
-    val filteredExercises = viewModel.exercises.filter { ex ->
-        val matchesSearch = viewModel.exerciseSearchQuery.isBlank() ||
-            ex.title.contains(viewModel.exerciseSearchQuery, ignoreCase = true) ||
-            ex.targetMuscle.contains(viewModel.exerciseSearchQuery, ignoreCase = true) ||
-            ex.bodyPart.contains(viewModel.exerciseSearchQuery, ignoreCase = true) ||
-            ex.equipment.displayName.contains(viewModel.exerciseSearchQuery, ignoreCase = true) ||
-            ex.datasetId.contains(viewModel.exerciseSearchQuery, ignoreCase = true)
-        val matchesMuscle = viewModel.selectedMuscleFilter == null || ex.primaryMuscle == viewModel.selectedMuscleFilter
-        val matchesEquip = viewModel.selectedEquipmentFilter == null || ex.equipment == viewModel.selectedEquipmentFilter
-        matchesSearch && matchesMuscle && matchesEquip
-    }
+    val filteredExercises = ExerciseSearch.filter(
+        viewModel.exercises.filter { ex ->
+            val matchesMuscle = viewModel.selectedMuscleFilter == null || ex.primaryMuscle == viewModel.selectedMuscleFilter
+            val matchesEquip = viewModel.selectedEquipmentFilter == null || ex.equipment == viewModel.selectedEquipmentFilter
+            matchesMuscle && matchesEquip
+        },
+        viewModel.exerciseSearchQuery
+    ) { ex -> viewModel.otherNamesOf(ex.id).map { it.title } }
 
     val isSearchingOrFiltering = viewModel.exerciseSearchQuery.isNotBlank() ||
         viewModel.selectedMuscleFilter != null ||
@@ -3777,7 +3667,7 @@ private fun ExercisesScreen(
                     val keyboardController = LocalSoftwareKeyboardController.current
                     OutlinedTextField(
                         value = viewModel.exerciseSearchQuery,
-                        onValueChange = { viewModel.exerciseSearchQuery = it },
+                        onValueChange = { viewModel.exerciseSearchQuery = ExerciseSearch.singleLine(it) },
                         label = { Text("Search name, target muscle, body part…") },
                         trailingIcon = if (viewModel.exerciseSearchQuery.isNotEmpty()) {
                             { SearchClearButton { viewModel.exerciseSearchQuery = "" } }
@@ -4672,7 +4562,30 @@ private fun RoutinesScreen(viewModel: LiftTrackerViewModel) {
         }
     }
 
+    // Dragging works on a local copy; the new order is saved once the drag ends.
+    val routinesListState = rememberLazyListState()
+    val haptics = LocalHapticFeedback.current
+    var localRoutines by remember { mutableStateOf(displayedRoutines) }
+    val routineReorderState = rememberReorderableLazyListState(routinesListState) { from, to ->
+        val fromIdx = localRoutines.indexOfFirst { "rt_drawer_${it.id}" == from.key }
+        val toIdx = localRoutines.indexOfFirst { "rt_drawer_${it.id}" == to.key }
+        if (fromIdx >= 0 && toIdx >= 0) {
+            localRoutines = localRoutines.toMutableList().apply { add(toIdx, removeAt(fromIdx)) }
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+    val routineDragging = routineReorderState.isAnyItemDragging
+    LaunchedEffect(displayedRoutines) {
+        if (!routineDragging) localRoutines = displayedRoutines
+    }
+    LaunchedEffect(routineDragging) {
+        if (!routineDragging && localRoutines.map { it.id } != displayedIds) {
+            viewModel.reorderRoutinesWithinList(localRoutines.map { it.id })
+        }
+    }
+
     LazyColumn(
+        state = routinesListState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, top = 6.dp, end = 16.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -4847,23 +4760,33 @@ private fun RoutinesScreen(viewModel: LiftTrackerViewModel) {
                 }
             }
         } else {
-            itemsIndexed(
-                items = displayedRoutines,
-                key = { _, rt -> "rt_drawer_${rt.id}" }
-            ) { idx, routine ->
-                RoutineCard(
-                    routine = routine,
-                    canMoveUp = idx > 0,
-                    canMoveDown = idx < displayedRoutines.lastIndex,
-                    onMoveUp = { viewModel.moveRoutineWithinList(routine.id, displayedIds, -1) },
-                    onMoveDown = { viewModel.moveRoutineWithinList(routine.id, displayedIds, 1) },
-                    viewModel = viewModel,
-                    onStartRoutine = { viewModel.startRoutineAsWorkout(routine) },
-                    onExportToFile = { exportToFile(routine.id) },
-                    onCopyJson = { copyJson(routine.id) },
-                    onShare = { shareJson(routine.id) },
-                    modifier = Modifier.animateItem()
-                )
+            items(
+                items = localRoutines,
+                key = { rt -> "rt_drawer_${rt.id}" }
+            ) { routine ->
+                ReorderableItem(routineReorderState, key = "rt_drawer_${routine.id}") { isDragging ->
+                    val elevation by animateDpAsState(
+                        targetValue = if (isDragging) 10.dp else 0.dp,
+                        label = "routineDragElevation"
+                    )
+                    RoutineCard(
+                        routine = routine,
+                        dragHandle = {
+                            RoutineDragHandle(
+                                isDragging = isDragging,
+                                modifier = Modifier.draggableHandle(
+                                    onDragStarted = { haptics.performHapticFeedback(HapticFeedbackType.LongPress) }
+                                )
+                            )
+                        },
+                        viewModel = viewModel,
+                        onStartRoutine = { viewModel.startRoutineAsWorkout(routine) },
+                        onExportToFile = { exportToFile(routine.id) },
+                        onCopyJson = { copyJson(routine.id) },
+                        onShare = { shareJson(routine.id) },
+                        modifier = Modifier.shadow(elevation, RoundedCornerShape(14.dp))
+                    )
+                }
             }
         }
 
@@ -4871,14 +4794,31 @@ private fun RoutinesScreen(viewModel: LiftTrackerViewModel) {
     }
 }
 
+/** The ≡ grip on a routine card; [modifier] carries the drag gesture. */
+@Composable
+private fun RoutineDragHandle(isDragging: Boolean, modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (isDragging) AccentCyan.copy(alpha = 0.2f) else CardElevated)
+            .semantics { contentDescription = "Drag to reorder" }
+            .padding(horizontal = 8.dp, vertical = 5.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = "≡",
+            color = if (isDragging) AccentCyan else TextSecondary,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Bold
+        )
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RoutineCard(
     routine: RoutineTemplate,
-    canMoveUp: Boolean,
-    canMoveDown: Boolean,
-    onMoveUp: () -> Unit,
-    onMoveDown: () -> Unit,
+    dragHandle: @Composable () -> Unit,
     viewModel: LiftTrackerViewModel,
     onStartRoutine: () -> Unit,
     onExportToFile: () -> Unit,
@@ -4891,7 +4831,6 @@ private fun RoutineCard(
     var showFolderDialog by remember { mutableStateOf(false) }
     var folderInput by remember(routine.id, routine.folderName) { mutableStateOf(routine.folderName) }
     var lastPressOffsetPx by remember { mutableStateOf(Offset.Zero) }
-    var dragOffsetY by remember(routine.id) { mutableFloatStateOf(0f) }
 
 
     if (showFolderDialog) {
@@ -4961,8 +4900,6 @@ private fun RoutineCard(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .zIndex(if (dragOffsetY != 0f) 10f else 0f)
-            .graphicsLayer { translationY = dragOffsetY }
             .pointerInput(routine.id) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
@@ -4992,14 +4929,7 @@ private fun RoutineCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    DragReorderHandle(
-                        itemKey = routine.id,
-                        canMoveUp = canMoveUp,
-                        canMoveDown = canMoveDown,
-                        onMoveUp = onMoveUp,
-                        onMoveDown = onMoveDown,
-                        onDragOffsetChange = { dragOffsetY = it }
-                    )
+                    dragHandle()
 
                     Box(
                         modifier = Modifier
@@ -5382,6 +5312,7 @@ private fun RoutineEditorLayerScreen(viewModel: LiftTrackerViewModel) {
                         ExercisePickerDialog(
                             title = "Replace ${entry.exerciseTitle}",
                             exercises = viewModel.exercises,
+                            otherNames = viewModel::otherNameTitles,
                             onDismiss = { showReplacePicker = false },
                             onSelect = { def ->
                                 viewModel.replaceRoutineDraftExercise(exIdx, def)
@@ -5584,6 +5515,7 @@ private fun RoutineEditorLayerScreen(viewModel: LiftTrackerViewModel) {
                     item {
                         DatasetExercisePickerCard(
                             exercises = viewModel.exercises,
+                            otherNames = viewModel::otherNameTitles,
                             query = pickerQuery,
                             onQueryChange = { pickerQuery = it },
                             onSelectExercise = { def ->

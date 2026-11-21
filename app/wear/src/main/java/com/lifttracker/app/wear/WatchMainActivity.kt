@@ -353,22 +353,8 @@ private fun CurrentSetPage(
                     fontSize = 12.sp
                 )
             }
-            item {
-                StepperRow(
-                    label = state.weightUnit,
-                    value = formatWeight(weight),
-                    onMinus = { editWeight = (weight - state.weightStep).coerceAtLeast(0.0) },
-                    onPlus = { editWeight = weight + state.weightStep }
-                )
-            }
-            item {
-                StepperRow(
-                    label = "reps",
-                    value = reps.toString(),
-                    onMinus = { editReps = (reps - 1).coerceAtLeast(1) },
-                    onPlus = { editReps = reps + 1 }
-                )
-            }
+            // Complete set first: it is what you tap most, and right under the set label it is reachable
+            // without scrolling. Weight and reps follow for when the set needs adjusting.
             item {
                 Chip(
                     onClick = {
@@ -384,6 +370,22 @@ private fun CurrentSetPage(
                     },
                     colors = ChipDefaults.chipColors(backgroundColor = Green),
                     modifier = Modifier.fillMaxWidth()
+                )
+            }
+            item {
+                StepperRow(
+                    label = state.weightUnit,
+                    value = formatWeight(weight),
+                    onMinus = { editWeight = (weight - state.weightStep).coerceAtLeast(0.0) },
+                    onPlus = { editWeight = weight + state.weightStep }
+                )
+            }
+            item {
+                StepperRow(
+                    label = "reps",
+                    value = reps.toString(),
+                    onMinus = { editReps = (reps - 1).coerceAtLeast(1) },
+                    onPlus = { editReps = reps + 1 }
                 )
             }
         }

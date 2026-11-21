@@ -89,6 +89,8 @@ dependencies {
     // Scheduled automatic backups, and writing them to a folder the user picked
     implementation("androidx.work:work-runtime-ktx:2.9.1")
     implementation("androidx.documentfile:documentfile:1.0.1")
+    // Drag-to-reorder in lazy lists (same library and approach as PodListener)
+    implementation("sh.calvin.reorderable:reorderable:2.4.3")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.7.0")

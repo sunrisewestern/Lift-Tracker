@@ -17,6 +17,7 @@ import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.lifttracker.app.MainActivity
+import com.lifttracker.app.R
 import com.lifttracker.app.wear.WearConnector
 import com.lifttracker.shared.WearProtocol
 import kotlinx.coroutines.CoroutineScope
@@ -26,11 +27,14 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * "Rest is over" alert. The alert is scheduled with [AlarmManager] for the moment the rest ends, so
- * it fires on time with the screen off or the app in the background, and is delivered as a
- * notification that plays the sound the user picked.
+ * it fires on time with the screen off or the app in the background. It posts a heads-up
+ * notification and plays the sound the user picked itself, on the alarm stream while holding a
+ * short wake lock, and vibrates.
  *
- * A notification channel's sound cannot be changed once the channel exists, so the channel id is
- * derived from the sound + vibration choice and channels for earlier choices are deleted.
+ * The sound is not left to the notification channel: with the screen off, notification sounds can
+ * be dropped or turned down (notification cooldown, "notification event" volume, vendor rules),
+ * which made the alert silent exactly when it is needed most. The channel is therefore silent and
+ * only provides the heads-up / lock screen card.
  */
 object RestTimerAlerts {
     const val PREFS = "lifttracker_settings"
@@ -44,6 +48,8 @@ object RestTimerAlerts {
     const val KEY_ONGOING = "workout_notification_enabled"
 
     private const val CHANNEL_PREFIX = "rest_timer_"
+    /** Silent channel: the sound and vibration are played by [RestAlertPlayer]. */
+    private const val CHANNEL_ID = "rest_timer_alert_v3"
     private const val NOTIFICATION_ID = 4101
     private const val REQUEST_ALARM = 4102
     private const val EXTRA_TITLE = "title"
@@ -86,33 +92,30 @@ object RestTimerAlerts {
 
     private fun ensureChannel(context: Context): String {
         val manager = context.getSystemService(NotificationManager::class.java)
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val sound = soundUri(context)
-        val vibrate = prefs.getBoolean(KEY_VIBRATE, true)
-        val id = CHANNEL_PREFIX + Integer.toHexString("${sound ?: "silent"}|$vibrate".hashCode())
         manager.notificationChannels
-            .filter { it.id.startsWith(CHANNEL_PREFIX) && it.id != id }
+            .filter { it.id.startsWith(CHANNEL_PREFIX) && it.id != CHANNEL_ID }
             .forEach { manager.deleteNotificationChannel(it.id) }
-        if (manager.getNotificationChannel(id) == null) {
-            val channel = NotificationChannel(id, "Rest timer", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "Alert when the rest between sets is over"
-                setSound(
-                    sound,
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_EVENT)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
-                )
-                enableVibration(vibrate)
-                if (vibrate) vibrationPattern = longArrayOf(0, 350, 150, 350)
+        if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+            val channel = NotificationChannel(CHANNEL_ID, "Rest timer", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Alert when the rest between sets is over. The sound and vibration are set in the app."
+                setSound(null, null)
+                enableVibration(false)
             }
             manager.createNotificationChannel(channel)
         }
-        return id
+        return CHANNEL_ID
     }
 
     /** Posts the alert right away. Returns false when notifications are blocked. */
     fun show(context: Context, title: String, text: String): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        // The sound plays even when notifications are off for the app: it is the point of the alert.
+        RestAlertPlayer.play(
+            context,
+            sound = soundUri(context),
+            volume = prefs.getFloat(KEY_VOLUME, 0.6f),
+            vibrate = prefs.getBoolean(KEY_VIBRATE, true)
+        )
         if (!canNotify(context)) return false
         val manager = context.getSystemService(NotificationManager::class.java) ?: return false
         val open = PendingIntent.getActivity(
@@ -123,7 +126,7 @@ object RestTimerAlerts {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = NotificationCompat.Builder(context, ensureChannel(context))
-            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setSmallIcon(R.drawable.ic_workout_notification)
             .setContentTitle(title)
             .setContentText(text)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
@@ -151,6 +154,7 @@ object RestTimerAlerts {
         val alarms = context.getSystemService(AlarmManager::class.java) ?: return
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
+        RestAlertPlayer.stop()
         if (seconds <= 0 || !prefs.getBoolean(KEY_ENABLED, true)) {
             alarms.cancel(alarmIntent(context, null, null))
             return
@@ -167,6 +171,7 @@ object RestTimerAlerts {
     }
 
     fun cancel(context: Context) {
+        RestAlertPlayer.stop()
         context.getSystemService(AlarmManager::class.java)?.cancel(alarmIntent(context, null, null))
         context.getSystemService(NotificationManager::class.java)?.cancel(NOTIFICATION_ID)
     }

@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import com.lifttracker.app.shortcuts.RoutineShortcuts
 import com.lifttracker.app.ui.LiftTrackerRoot
 import com.lifttracker.app.viewmodel.LiftTrackerViewModel
 import com.lifttracker.app.viewmodel.MainTab
@@ -20,7 +21,11 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         viewModel.initializeWithContext(applicationContext)
-        handleDeepLinkIntent(intent)
+        // After a configuration change or process restart the same intent comes back; a shortcut must
+        // not start its workout a second time.
+        if (savedInstanceState == null || intent?.action != RoutineShortcuts.ACTION_START_WORKOUT) {
+            handleDeepLinkIntent(intent)
+        }
 
         setContent {
             LiftTrackerRoot(viewModel = viewModel)
@@ -58,6 +63,12 @@ class MainActivity : ComponentActivity() {
 
     private fun handleDeepLinkIntent(intent: Intent?) {
         if (handleImportIntent(intent)) return
+        if (intent?.action == RoutineShortcuts.ACTION_START_WORKOUT) {
+            viewModel.startWorkoutFromShortcut(intent.getStringExtra(RoutineShortcuts.EXTRA_ROUTINE_ID))
+            intent.action = Intent.ACTION_MAIN
+            intent.removeExtra(RoutineShortcuts.EXTRA_ROUTINE_ID)
+            return
+        }
         if (intent?.getBooleanExtra(EXTRA_OPEN_WORKOUT, false) == true) {
             intent.removeExtra(EXTRA_OPEN_WORKOUT)
             openWorkoutDestination()

@@ -25,6 +25,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.lifttracker.app.MainActivity
+import com.lifttracker.app.R
 import com.lifttracker.app.wear.WearEventBus
 import com.lifttracker.app.wear.WearIncomingMessage
 import com.lifttracker.shared.WearProtocol
@@ -39,6 +40,7 @@ import com.lifttracker.shared.WearWorkoutState
  */
 object WorkoutSessionNotification {
     private const val CHANNEL_ID = "workout_session_v2"
+    private const val ACCENT_COLOR = 0xFF27AE60.toInt()
     const val NOTIFICATION_ID = 4201
     const val ACTION_COMPLETE_SET = "com.lifttracker.app.action.COMPLETE_SET"
     const val ACTION_SKIP_REST = "com.lifttracker.app.action.SKIP_REST"
@@ -152,11 +154,12 @@ object WorkoutSessionNotification {
                 .putExtra(MainActivity.EXTRA_OPEN_WORKOUT, true),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val nextSet = listOf(state.exerciseTitle, state.setLabel).filter { it.isNotBlank() }.joinToString(" · ")
-        val workoutSummary = "${state.title.ifBlank { "Workout" }} · ${state.completedSets}/${state.totalSets} sets"
+        val content = content(state)
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_media_play)
-            .setContentTitle(workoutSummary)
+            .setSmallIcon(R.drawable.ic_workout_notification)
+            .setColor(ACCENT_COLOR)
+            // The workout's name sits in the header, next to the app name.
+            .setSubText(content.workoutTitle)
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -165,42 +168,37 @@ object WorkoutSessionNotification {
             .setCategory(NotificationCompat.CATEGORY_WORKOUT)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .setShowWhen(true)
             // Android 16 Live Update: promoted to the status bar chip, the top of the lock screen
             // and, on Samsung phones with One UI 8+, the Now Bar. Ignored on older Android versions.
             .setRequestPromotedOngoing(true)
-        if (state.totalSets > 0) {
-            // Set progress; shown as a bar in the shade and the Now Bar, a plain progress bar before Android 16.
+        content.setCells?.let { (done, total) ->
+            // One cell per set of the current exercise, filled as sets are completed. Before Android 16
+            // this is drawn as a plain progress bar.
             builder.setStyle(
                 NotificationCompat.ProgressStyle()
                     .setStyledByProgress(true)
-                    .setProgressSegments(listOf(NotificationCompat.ProgressStyle.Segment(state.totalSets)))
-                    .setProgress(state.completedSets.coerceIn(0, state.totalSets))
+                    .setProgressSegments(List(total) { NotificationCompat.ProgressStyle.Segment(1) })
+                    .setProgress(done)
             )
         }
         when {
             state.paused -> builder
-                .setContentText("Paused" + if (nextSet.isNotBlank()) " · next: $nextSet" else "")
+                .setContentTitle(content.title)
+                .setContentText(content.text)
                 .setShortCriticalText("Paused")
                 .setShowWhen(false)
-            resting -> {
-                val endWallMs = if (state.restEndsAtEpochMs > nowMs) {
-                    state.restEndsAtEpochMs
-                } else {
-                    nowMs + state.restRemainingSeconds * 1000L
-                }
-                builder
-                    // Prominent countdown in the title (larger than the header chronometer) while keeping
-                    // the chronometer active for the status bar chip / Now Bar.
-                    .setContentTitle(formatRestTitle(state.restRemainingSeconds))
-                    .setContentText(if (nextSet.isNotBlank()) "Next: $nextSet" else "Rest between sets")
-                    .setSubText(workoutSummary)
-                    .setUsesChronometer(true)
-                    .setChronometerCountDown(true)
-                    .setWhen(endWallMs)
-            }
+            resting -> builder
+                // The countdown is shown once, large, in the title. The header's own clock stays off
+                // so it is not shown a second time; the status bar chip gets it as short text.
+                .setContentTitle(formatRestTitle(state.restRemainingSeconds))
+                .setContentText(content.text)
+                .setShortCriticalText(formatRestCountdown(state.restRemainingSeconds))
+                .setShowWhen(false)
             else -> builder
-                .setContentText(nextSet.ifBlank { "All sets done — finish the workout in the app" })
+                .setContentTitle(content.title)
+                .setContentText(content.text)
+                // Workout duration in the header.
+                .setShowWhen(true)
                 .setUsesChronometer(true)
                 .setWhen(nowMs - state.elapsedSeconds * 1000L)
         }
@@ -214,6 +212,38 @@ object WorkoutSessionNotification {
             }
         }
         return builder.build()
+    }
+
+    /** What the notification says, apart from the rest countdown. */
+    internal data class Content(
+        val workoutTitle: String,
+        val title: String,
+        val text: String,
+        /** Completed and total sets of the current exercise, for the progress cells; null for none. */
+        val setCells: Pair<Int, Int>?
+    )
+
+    internal fun content(state: WearWorkoutState): Content {
+        val workoutTitle = state.title.ifBlank { "Workout" }
+        val allDone = state.setIndex < 0
+        val exercise = state.exercises.getOrNull(state.exerciseIndex)
+        val setLabel = state.setLabel
+        val title = when {
+            allDone -> "All sets done"
+            state.exerciseTitle.isNotBlank() -> state.exerciseTitle
+            else -> workoutTitle
+        }
+        val next = listOf(state.exerciseTitle, setLabel).filter { it.isNotBlank() }.joinToString(" · ")
+        val text = when {
+            allDone -> "Finish the workout in the app"
+            state.paused -> "Paused" + if (setLabel.isNotBlank()) " · $setLabel" else ""
+            state.restRemainingSeconds > 0 -> if (next.isNotBlank()) "Next: $next" else "Rest between sets"
+            else -> setLabel.ifBlank { "Next set" }
+        }
+        val cells = exercise?.takeIf { !allDone && it.totalSets > 0 }?.let {
+            it.completedSets.coerceIn(0, it.totalSets) to it.totalSets
+        }
+        return Content(workoutTitle, title, text, cells)
     }
 
     /** Shows or refreshes the notification for a running workout; removes it when [state] is not active. */

@@ -66,6 +66,7 @@ import com.lifttracker.app.backup.WebDavConfig
 import com.lifttracker.app.backup.BackupManager
 import com.lifttracker.app.backup.WrongPasswordException
 import com.lifttracker.app.notify.RestTimerAlerts
+import com.lifttracker.app.shortcuts.RoutineShortcuts
 import com.lifttracker.app.notify.WorkoutSessionNotification
 import com.lifttracker.app.storage.SQLiteWorkoutStorage
 import com.lifttracker.app.ui.theme.ThemeConfig
@@ -498,6 +499,10 @@ class LiftTrackerViewModel : ViewModel() {
         ExerciseAliases.familyIds(exerciseId, exerciseAliases).filter { it != exerciseId }
             .mapNotNull { id -> exercises.find { it.id == id } }
 
+    /** Names of [def]'s aliases (and of the exercise it is an alias of), so search finds it by any of them. */
+    fun otherNameTitles(def: ExerciseDefinition): List<String> =
+        if (exerciseAliases.isEmpty()) emptyList() else otherNamesOf(def.id).map { it.title }
+
     /** Exercises [editingId] (null for a new exercise) may become an alias of. */
     fun aliasCandidates(editingId: String?): List<ExerciseDefinition> =
         exercises.filter { ExerciseAliases.canAlias(editingId, it.id, exerciseAliases) }
@@ -662,6 +667,7 @@ class LiftTrackerViewModel : ViewModel() {
         refreshWatchStatus()
         publishWearState()
         publishWearRoutines()
+        publishRoutineShortcuts()
     }
 
     private fun updateWorkoutSession(sessionId: String, transform: (WorkoutSession) -> WorkoutSession): WorkoutSession? {
@@ -679,8 +685,12 @@ class LiftTrackerViewModel : ViewModel() {
 
     private fun timestampLabel(): String = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
 
+    /** Completes once saved workout history has been read (or failed to), see [startWorkoutFromShortcut]. */
+    private val historyLoaded = kotlinx.coroutines.CompletableDeferred<Unit>()
+
     private fun loadWorkoutHistoryFromSqliteAsync(storage: SQLiteWorkoutStorage, sp: SharedPreferences) {
         viewModelScope.launch {
+          try {
             val loaded = withContext(Dispatchers.IO) {
                 runCatching {
                     val existing = storage.loadWorkoutSessions()
@@ -699,6 +709,38 @@ class LiftTrackerViewModel : ViewModel() {
             if (loaded != null && sp.getBoolean("seeded_default_workouts", false)) {
                 workoutHistory.clear()
                 workoutHistory.addAll(loaded)
+            }
+          } finally {
+            historyLoaded.complete(Unit)
+          }
+        }
+    }
+
+    /**
+     * A launcher shortcut (app action) asked to start [routineId], or an empty workout when null.
+     * Waits for saved history first, so the sets start from last time's weights. A workout that is
+     * already running is opened instead of being replaced.
+     */
+    fun startWorkoutFromShortcut(routineId: String?) {
+        viewModelScope.launch {
+            kotlinx.coroutines.withTimeoutOrNull(5_000L) { historyLoaded.await() }
+            selectedTab = MainTab.WORKOUT
+            if (isWorkoutActive) {
+                openActiveWorkoutLayer()
+                workoutBannerMessage = "A workout is already running."
+                return@launch
+            }
+            if (routineId == null) {
+                startEmptyWorkoutSession()
+                appContext?.let { RoutineShortcuts.reportUsed(it, null) }
+                return@launch
+            }
+            val routine = routines.find { it.id == routineId }
+            if (routine == null) {
+                selectedTab = MainTab.ROUTINES
+                routinesStatusMessage = "That routine no longer exists."
+            } else {
+                startRoutineAsWorkout(routine)
             }
         }
     }
@@ -890,6 +932,12 @@ class LiftTrackerViewModel : ViewModel() {
     private fun onRoutinesChanged() {
         prefs?.edit()?.putString("routines_json", RoutineCodec.exportRoutines(routines.toList()))?.apply()
         publishWearRoutines()
+        publishRoutineShortcuts()
+    }
+
+    private fun publishRoutineShortcuts() {
+        val ctx = appContext ?: return
+        RoutineShortcuts.publish(ctx, routines.toList())
     }
 
     private fun saveSettingsToPrefs() {
@@ -1608,6 +1656,26 @@ class LiftTrackerViewModel : ViewModel() {
         onRoutinesChanged()
     }
 
+    /**
+     * Puts the routines shown in the list (all, or one folder's) in the order [orderedIds], keeping
+     * routines that are not shown where they are.
+     */
+    fun reorderRoutinesWithinList(orderedIds: List<String>) {
+        val shown = orderedIds.toHashSet()
+        val slots = routines.indices.filter { routines[it].id in shown }
+        val byId = routines.associateBy { it.id }
+        val reordered = orderedIds.mapNotNull { byId[it] }
+        if (slots.size != reordered.size) return
+        var changed = false
+        slots.forEachIndexed { i, slot ->
+            if (routines[slot].id != reordered[i].id) {
+                routines[slot] = reordered[i]
+                changed = true
+            }
+        }
+        if (changed) onRoutinesChanged()
+    }
+
     fun moveRoutineWithinList(routineId: String, targetOrderIds: List<String>, direction: Int) {
         val pos = targetOrderIds.indexOf(routineId)
         if (pos < 0 || direction == 0) return
@@ -2105,6 +2173,7 @@ class LiftTrackerViewModel : ViewModel() {
             )
         }
         onWorkoutStarted()
+        appContext?.let { RoutineShortcuts.reportUsed(it, routine.id) }
     }
 
     fun createNewRoutine(title: String, folder: String, selectedExIds: List<String>) {

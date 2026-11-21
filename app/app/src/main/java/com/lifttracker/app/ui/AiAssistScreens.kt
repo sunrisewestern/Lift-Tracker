@@ -278,6 +278,7 @@ internal fun ExerciseEditorLayerScreen(viewModel: LiftTrackerViewModel) {
         ExercisePickerDialog(
             title = "Picture to use as the style template",
             exercises = viewModel.exercises.filter { it.imagePath.isNotBlank() && it.id != state.editingId },
+            otherNames = viewModel::otherNameTitles,
             onDismiss = { templatePickerOpen = false },
             onSelect = { def ->
                 assist.updateExercise { it.copy(useTemplate = true, templateExerciseId = def.id) }
@@ -290,6 +291,7 @@ internal fun ExerciseEditorLayerScreen(viewModel: LiftTrackerViewModel) {
         ExercisePickerDialog(
             title = "This exercise is another name for…",
             exercises = viewModel.aliasCandidates(state.editingId),
+            otherNames = viewModel::otherNameTitles,
             onDismiss = { aliasPickerOpen = false },
             onSelect = { def ->
                 // An alias is logged the same way as the exercise it stands for.
