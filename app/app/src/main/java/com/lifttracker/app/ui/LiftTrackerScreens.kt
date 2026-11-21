@@ -154,6 +154,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -686,218 +687,6 @@ internal fun ExercisePickerDialog(
                     onSelectExercise = onSelect,
                     otherNames = otherNames
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ReorderButton(
-    enabled: Boolean = true,
-    onClick: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(CardElevated)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 5.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = "≡",
-            color = if (enabled) TextSecondary else TextSecondary.copy(alpha = 0.4f),
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold
-        )
-    }
-}
-
-/**
- * Compact folded-exercise layer for reordering exercises in a workout session or routine.
- * Every exercise collapses into a single-line card. Dragging (the ≡ handle, or a long press anywhere
- * on the card) works on a local copy, so neighbours glide out of the way without the workout being
- * rewritten on every step; the new order is saved once when the drag ends.
- */
-@Composable
-private fun ReorderExercisesLayer(
-    exercises: List<WorkoutExerciseEntry>,
-    highlightedExerciseId: String?,
-    findExercise: (String, String) -> ExerciseDefinition?,
-    onMove: (fromIndex: Int, toIndex: Int) -> Unit,
-    onDismiss: () -> Unit
-) {
-    BackHandler(enabled = true) { onDismiss() }
-
-    val listState = rememberLazyListState()
-    val haptics = LocalHapticFeedback.current
-    var local by remember { mutableStateOf(exercises) }
-    var draggedId by remember { mutableStateOf<String?>(null) }
-    val reorderState = rememberReorderableLazyListState(listState) { from, to ->
-        val fromIdx = local.indexOfFirst { it.id == from.key }
-        val toIdx = local.indexOfFirst { it.id == to.key }
-        if (fromIdx >= 0 && toIdx >= 0) {
-            local = local.toMutableList().apply { add(toIdx, removeAt(fromIdx)) }
-            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        }
-    }
-    val dragging = reorderState.isAnyItemDragging
-    // Take outside changes (the ▲ / ▼ buttons, the watch) except mid-drag.
-    LaunchedEffect(exercises) {
-        if (!dragging) local = exercises
-    }
-    LaunchedEffect(dragging) {
-        if (dragging) return@LaunchedEffect
-        val id = draggedId ?: return@LaunchedEffect
-        draggedId = null
-        val fromIdx = exercises.indexOfFirst { it.id == id }
-        val toIdx = local.indexOfFirst { it.id == id }
-        if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx) onMove(fromIdx, toIdx)
-    }
-
-    LaunchedEffect(highlightedExerciseId) {
-        val targetIdx = exercises.indexOfFirst { it.id == highlightedExerciseId }
-        if (targetIdx >= 0) {
-            listState.scrollToItem(targetIdx)
-        }
-    }
-
-    Surface(
-        color = BgDark.copy(alpha = 0.98f),
-        modifier = Modifier.fillMaxSize()
-    ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            Surface(color = CardDark, tonalElevation = 6.dp) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "REORDER EXERCISES",
-                            color = AccentCyan,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Text(
-                            text = "Drag ≡, or long-press an exercise, to move it",
-                            color = TextSecondary,
-                            fontSize = 11.sp
-                        )
-                    }
-                    Button(
-                        onClick = onDismiss,
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentGreen)
-                    ) {
-                        Text("✓ Done", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
-            }
-
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 14.dp)
-                    .testTag("reorder_exercises_list"),
-                contentPadding = PaddingValues(vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                itemsIndexed(
-                    items = local,
-                    key = { _, item -> item.id }
-                ) { idx, entry ->
-                    ReorderableItem(reorderState, key = entry.id) { isDragging ->
-                        val isHighlighted = entry.id == highlightedExerciseId
-                        val elevation by animateDpAsState(
-                            targetValue = if (isDragging) 10.dp else 0.dp,
-                            label = "reorderItemElevation"
-                        )
-                        val exDef = findExercise(entry.exerciseId, entry.exerciseTitle)
-                        val startDrag: (Offset) -> Unit = {
-                            draggedId = entry.id
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        }
-
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (isDragging || isHighlighted) CardElevated else CardDark
-                            ),
-                            border = BorderStroke(
-                                width = if (isDragging || isHighlighted) 1.5.dp else 1.dp,
-                                color = when {
-                                    isDragging -> AccentCyan
-                                    isHighlighted -> AccentBlue.copy(alpha = 0.75f)
-                                    else -> CardOutline
-                                }
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .shadow(elevation, RoundedCornerShape(12.dp))
-                                .longPressDraggableHandle(onDragStarted = startDrag)
-                                .testTag("reorder_item_${entry.id}")
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(if (isDragging) AccentCyan.copy(alpha = 0.2f) else CardElevated)
-                                        .draggableHandle(onDragStarted = startDrag)
-                                        .semantics { contentDescription = "Drag to reorder ${entry.exerciseTitle}" }
-                                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "≡",
-                                        color = if (isDragging) AccentCyan else TextSecondary,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                                DatasetExerciseImage(
-                                    imagePath = exDef?.imagePath ?: "",
-                                    contentDescription = entry.exerciseTitle,
-                                    modifier = Modifier.size(38.dp)
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "${idx + 1}. ${entry.exerciseTitle}",
-                                        color = if (isDragging || isHighlighted) AccentCyan else TextPrimary,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${entry.sets.size} set${if (entry.sets.size == 1) "" else "s"} · Rest ${WorkoutMechanics.formatRest(entry.restTimerSeconds)}",
-                                        color = TextSecondary,
-                                        fontSize = 11.sp,
-                                        maxLines = 1
-                                    )
-                                }
-                                if (idx > 0) {
-                                    SmallActionChip("▲") { onMove(idx, idx - 1) }
-                                }
-                                if (idx < local.lastIndex) {
-                                    SmallActionChip("▼") { onMove(idx, idx + 1) }
-                                }
-                            }
-                        }
-                    }
-                }
             }
         }
     }
@@ -2392,7 +2181,7 @@ private fun ActiveWorkoutSessionLayer(viewModel: LiftTrackerViewModel) {
     var pickerQuery by remember { mutableStateOf("") }
     var showFinishConfirmDialog by remember { mutableStateOf(false) }
     var showDiscardConfirmDialog by remember { mutableStateOf(false) }
-    var reorderHighlightId by remember { mutableStateOf<String?>(null) }
+    val exerciseReorder = rememberHoldToReorderState()
 
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -2681,7 +2470,7 @@ private fun ActiveWorkoutSessionLayer(viewModel: LiftTrackerViewModel) {
                     }
                 }
 
-                // Active Exercise Set Logging Cards (tap ≡ to open folded reorder layer)
+                // Active Exercise Set Logging Cards (long-press a header to reorder)
                 itemsIndexed(
                     items = viewModel.activeExercises,
                     key = { _, item -> item.id }
@@ -2691,7 +2480,7 @@ private fun ActiveWorkoutSessionLayer(viewModel: LiftTrackerViewModel) {
                         totalExercises = viewModel.activeExercises.size,
                         entry = exerciseEntry,
                         viewModel = viewModel,
-                        onOpenReorder = { reorderHighlightId = exerciseEntry.id },
+                        reorder = exerciseReorder,
                         modifier = Modifier.animateItem()
                     )
                 }
@@ -2757,19 +2546,7 @@ private fun ActiveWorkoutSessionLayer(viewModel: LiftTrackerViewModel) {
             }
         }
 
-        AnimatedVisibility(
-            visible = reorderHighlightId != null && viewModel.activeExercises.isNotEmpty(),
-            enter = fadeIn(animationSpec = tween(160)) + slideInVertically(animationSpec = tween(200)) { it / 6 },
-            exit = fadeOut(animationSpec = tween(140)) + slideOutVertically(animationSpec = tween(160)) { it / 6 }
-        ) {
-            ReorderExercisesLayer(
-                exercises = viewModel.activeExercises,
-                highlightedExerciseId = reorderHighlightId,
-                findExercise = viewModel::findExercise,
-                onMove = { from, to -> viewModel.moveActiveWorkoutExercise(from, to) },
-                onDismiss = { reorderHighlightId = null }
-            )
-        }
+        HoldToReorderOverlay(exerciseReorder)
     }
 }
 
@@ -3160,13 +2937,14 @@ private fun WorkoutExerciseCard(
     totalExercises: Int,
     entry: WorkoutExerciseEntry,
     viewModel: LiftTrackerViewModel,
-    onOpenReorder: () -> Unit,
+    reorder: HoldToReorderState,
     modifier: Modifier = Modifier
 ) {
     val exDef = viewModel.findExercise(entry.exerciseId, entry.exerciseTitle)
     var showGuide by remember { mutableStateOf(false) }
     var showActionsMenu by remember { mutableStateOf(false) }
     var showReplacePicker by remember { mutableStateOf(false) }
+    var cardBounds by remember { mutableStateOf(Rect.Zero) }
 
     if (showReplacePicker) {
         ExercisePickerDialog(
@@ -3184,33 +2962,27 @@ private fun WorkoutExerciseCard(
     Card(
         colors = CardDefaults.cardColors(containerColor = CardDark),
         shape = RoundedCornerShape(12.dp),
-        modifier = modifier.fillMaxWidth()
+        modifier = modifier
+            .fillMaxWidth()
+            .onGloballyPositioned { cardBounds = it.boundsInWindow() }
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
-            // Long-press the exercise header to replace or remove the exercise.
+            // Long-press the exercise header to reorder; ⋮ replaces or removes the exercise.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .combinedClickable(onClick = {}, onLongClick = { showActionsMenu = true }),
+                    .holdToReorder(
+                        state = reorder,
+                        id = entry.id,
+                        enabled = totalExercises > 1,
+                        items = { viewModel.activeExercises.map { it.id to it.exerciseTitle } },
+                        cardBounds = { cardBounds },
+                        onMove = { from, to -> viewModel.moveActiveWorkoutExercise(from, to) }
+                    )
+                    .testTag("workout_exercise_header_${entry.id}"),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ExerciseActionsMenu(
-                    expanded = showActionsMenu,
-                    onDismiss = { showActionsMenu = false },
-                    onReplace = { showReplacePicker = true },
-                    onRemove = {
-                        viewModel.requestConfirmation(
-                            title = "Remove exercise?",
-                            message = "\"${entry.exerciseTitle}\" and its ${entry.sets.size} set(s) will be removed from this workout.",
-                            confirmLabel = "Remove"
-                        ) { viewModel.removeActiveExercise(exerciseIndex) }
-                    }
-                )
-                ReorderButton(
-                    enabled = totalExercises > 1,
-                    onClick = onOpenReorder
-                )
                 DatasetExerciseImage(
                     imagePath = exDef?.imagePath ?: "",
                     gifPath = exDef?.gifPath ?: "",
@@ -3225,14 +2997,9 @@ private fun WorkoutExerciseCard(
                         color = AccentCyan,
                         fontWeight = FontWeight.Bold,
                         fontSize = 15.sp,
-                        modifier = Modifier.combinedClickable(
-                            onClick = {
-                                exDef?.let {
-                                    viewModel.openExerciseDetailLayer(it.id)
-                                }
-                            },
-                            onLongClick = { showActionsMenu = true }
-                        )
+                        modifier = Modifier.clickable(enabled = exDef != null) {
+                            exDef?.let { viewModel.openExerciseDetailLayer(it.id) }
+                        }
                     )
                     if (exDef != null && exDef.targetMuscle.isNotBlank()) {
                         Text("Target: ${exDef.targetMuscle}", color = TextSecondary, fontSize = 11.sp)
@@ -3244,6 +3011,21 @@ private fun WorkoutExerciseCard(
 
                 SmallActionChip(if (showGuide) "Hide Guide" else "ⓘ How To") {
                     showGuide = !showGuide
+                }
+                Box {
+                    SmallActionChip("⋮") { showActionsMenu = true }
+                    ExerciseActionsMenu(
+                        expanded = showActionsMenu,
+                        onDismiss = { showActionsMenu = false },
+                        onReplace = { showReplacePicker = true },
+                        onRemove = {
+                            viewModel.requestConfirmation(
+                                title = "Remove exercise?",
+                                message = "\"${entry.exerciseTitle}\" and its ${entry.sets.size} set(s) will be removed from this workout.",
+                                confirmLabel = "Remove"
+                            ) { viewModel.removeActiveExercise(exerciseIndex) }
+                        }
+                    )
                 }
             }
 
@@ -4769,16 +4551,20 @@ private fun RoutinesScreen(viewModel: LiftTrackerViewModel) {
                         targetValue = if (isDragging) 10.dp else 0.dp,
                         label = "routineDragElevation"
                     )
+                    // Long-press a routine and drag it to reorder. While held, the card's tap is ignored.
+                    var heldForDrag by remember { mutableStateOf(false) }
+                    val dragScope = rememberCoroutineScope()
                     RoutineCard(
                         routine = routine,
-                        dragHandle = {
-                            RoutineDragHandle(
-                                isDragging = isDragging,
-                                modifier = Modifier.draggableHandle(
-                                    onDragStarted = { haptics.performHapticFeedback(HapticFeedbackType.LongPress) }
-                                )
-                            )
-                        },
+                        isDragging = isDragging,
+                        dragModifier = Modifier.longPressDraggableHandle(
+                            onDragStarted = {
+                                heldForDrag = true
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            },
+                            onDragStopped = { dragScope.launch { heldForDrag = false } }
+                        ),
+                        tapEnabled = { !heldForDrag },
                         viewModel = viewModel,
                         onStartRoutine = { viewModel.startRoutineAsWorkout(routine) },
                         onExportToFile = { exportToFile(routine.id) },
@@ -4794,31 +4580,13 @@ private fun RoutinesScreen(viewModel: LiftTrackerViewModel) {
     }
 }
 
-/** The ≡ grip on a routine card; [modifier] carries the drag gesture. */
-@Composable
-private fun RoutineDragHandle(isDragging: Boolean, modifier: Modifier = Modifier) {
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (isDragging) AccentCyan.copy(alpha = 0.2f) else CardElevated)
-            .semantics { contentDescription = "Drag to reorder" }
-            .padding(horizontal = 8.dp, vertical = 5.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = "≡",
-            color = if (isDragging) AccentCyan else TextSecondary,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold
-        )
-    }
-}
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RoutineCard(
     routine: RoutineTemplate,
-    dragHandle: @Composable () -> Unit,
+    isDragging: Boolean,
+    dragModifier: Modifier,
+    tapEnabled: () -> Boolean,
     viewModel: LiftTrackerViewModel,
     onStartRoutine: () -> Unit,
     onExportToFile: () -> Unit,
@@ -4911,26 +4679,28 @@ private fun RoutineCard(
             colors = CardDefaults.cardColors(containerColor = CardDark),
             shape = RoundedCornerShape(14.dp),
             border = BorderStroke(
-                width = 1.dp,
-                color = if (isExpanded) AccentBlue.copy(alpha = 0.5f) else CardOutline
+                width = if (isDragging) 1.5.dp else 1.dp,
+                color = when {
+                    isDragging -> AccentCyan
+                    isExpanded -> AccentBlue.copy(alpha = 0.5f)
+                    else -> CardOutline
+                }
             ),
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
-                .combinedClickable(
-                    onClick = { viewModel.openEditRoutineEditor(routine) },
-                    onLongClick = { showOptionsMenu = true }
-                )
+                .then(dragModifier)
+                .clickable { if (tapEnabled()) viewModel.openEditRoutineEditor(routine) }
+                .testTag("routine_card_${routine.id}")
         ) {
             Column(modifier = Modifier.padding(14.dp)) {
-                // Folded drawer header: chevron arrow (unfolds) + routine name (opens details) (+ drag, menu, Start)
+                // Folded drawer header: chevron arrow (unfolds) + routine name (opens details) (+ menu, Start).
+                // Long-press the card to drag it to a new place.
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    dragHandle()
-
                     Box(
                         modifier = Modifier
                             .size(32.dp)
@@ -5106,11 +4876,11 @@ private fun RoutineCard(
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun RoutineEditorLayerScreen(viewModel: LiftTrackerViewModel) {
+internal fun RoutineEditorLayerScreen(viewModel: LiftTrackerViewModel) {
     var showAddExercisePicker by remember { mutableStateOf(false) }
     var pickerQuery by remember { mutableStateOf("") }
     var nameError by remember { mutableStateOf(false) }
-    var reorderHighlightId by remember { mutableStateOf<String?>(null) }
+    val exerciseReorder = rememberHoldToReorderState()
 
     Box(modifier = Modifier.fillMaxSize()) {
         Surface(
@@ -5308,6 +5078,7 @@ private fun RoutineEditorLayerScreen(viewModel: LiftTrackerViewModel) {
                     val exDef = viewModel.findExercise(entry.exerciseId, entry.exerciseTitle)
                     var showActionsMenu by remember(entry.id) { mutableStateOf(false) }
                     var showReplacePicker by remember(entry.id) { mutableStateOf(false) }
+                    var cardBounds by remember(entry.id) { mutableStateOf(Rect.Zero) }
                     if (showReplacePicker) {
                         ExercisePickerDialog(
                             title = "Replace ${entry.exerciseTitle}",
@@ -5326,31 +5097,47 @@ private fun RoutineEditorLayerScreen(viewModel: LiftTrackerViewModel) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .animateItem()
+                            .onGloballyPositioned { cardBounds = it.boundsInWindow() }
                     ) {
                         Column(modifier = Modifier.padding(12.dp)) {
-                            // Long-press the exercise header (or tap ⋮) to replace or remove it.
+                            // Long-press the exercise header to reorder; ⋮ replaces or removes it.
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .combinedClickable(onClick = {}, onLongClick = { showActionsMenu = true }),
+                                    .holdToReorder(
+                                        state = exerciseReorder,
+                                        id = entry.id,
+                                        enabled = viewModel.routineEditorExercises.size > 1,
+                                        items = { viewModel.routineEditorExercises.map { it.id to it.exerciseTitle } },
+                                        cardBounds = { cardBounds },
+                                        onMove = { from, to -> viewModel.moveRoutineDraftExercise(from, to) }
+                                    )
+                                    .testTag("routine_editor_exercise_header_${entry.id}"),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                ReorderButton(
-                                    enabled = viewModel.routineEditorExercises.size > 1,
-                                    onClick = { reorderHighlightId = entry.id }
-                                )
                                 DatasetExerciseImage(
                                     imagePath = exDef?.imagePath ?: "",
                                     contentDescription = entry.exerciseTitle,
-                                    modifier = Modifier.size(44.dp)
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clickable(enabled = exDef != null) {
+                                            exDef?.let { viewModel.openExerciseDetailLayer(it.id) }
+                                        }
                                 )
+                                // Tapping the name opens the exercise's details on top of the editor;
+                                // Back returns to the routine being edited.
                                 Text(
                                     text = entry.exerciseTitle,
                                     color = AccentCyan,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable(enabled = exDef != null) {
+                                            exDef?.let { viewModel.openExerciseDetailLayer(it.id) }
+                                        }
+                                        .testTag("routine_editor_exercise_name_${entry.id}")
                                 )
                                 Box {
                                     SmallActionChip("⋮") { showActionsMenu = true }
@@ -5532,19 +5319,7 @@ private fun RoutineEditorLayerScreen(viewModel: LiftTrackerViewModel) {
             }
         }
 
-        AnimatedVisibility(
-            visible = reorderHighlightId != null && viewModel.routineEditorExercises.isNotEmpty(),
-            enter = fadeIn(animationSpec = tween(160)) + slideInVertically(animationSpec = tween(200)) { it / 6 },
-            exit = fadeOut(animationSpec = tween(140)) + slideOutVertically(animationSpec = tween(160)) { it / 6 }
-        ) {
-            ReorderExercisesLayer(
-                exercises = viewModel.routineEditorExercises,
-                highlightedExerciseId = reorderHighlightId,
-                findExercise = viewModel::findExercise,
-                onMove = { from, to -> viewModel.moveRoutineDraftExercise(from, to) },
-                onDismiss = { reorderHighlightId = null }
-            )
-        }
+        HoldToReorderOverlay(exerciseReorder)
     }
 }
 
