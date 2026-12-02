@@ -17,6 +17,7 @@ An Android strength-training log with a Wear OS companion. Plan routines, log ev
 - Start an empty workout or a routine, then log each set: weight & reps, bodyweight reps, duration, or weight & distance.
 - Set types: warm-up, normal, failure and drop set. Previous values are shown next to each set.
 - Rest timer per exercise, with an alert notification and a live workout notification while you train.
+- Plate loading guide on barbell sets: which plates to put on each side for the set's weight, with your bar weight and the plate sizes your gym has (kg or lb). When the plates can't make the weight exactly, it offers the nearest load.
 - Reorder, replace or add exercises mid-workout; add notes; save a finished workout as a new routine.
 
 **Routines and exercises**
@@ -27,7 +28,7 @@ An Android strength-training log with a Wear OS companion. Plan routines, log ev
 
 **Progress**
 - Profile dashboard: workouts, volume, duration and sets per week, month or year.
-- Statistics, a monthly report, a training calendar, and a muscle heat map of what you trained.
+- Statistics, a monthly report, a training calendar with each day's routine name, and a muscle heat map of what you trained.
 - Body weight and body fat, read from and written to Health Connect.
 
 **AI coach (bring your own model)**

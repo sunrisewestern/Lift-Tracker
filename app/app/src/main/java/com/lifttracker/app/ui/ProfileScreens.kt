@@ -43,6 +43,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -511,9 +512,22 @@ private fun WeekdayHeader(first: DayOfWeek) {
     }
 }
 
+private val TITLE_SUBTITLE_SEPARATORS = listOf(" — ", " – ", " - ", ": ", " | ")
+
+/**
+ * The name to show under a calendar day: a routine called "Push Day A — Heavy Chest & Delts" shows
+ * as "Push Day A", since a day cell is only about 7 characters wide. Titles without a separator
+ * are kept whole.
+ */
+internal fun calendarShortTitle(title: String): String {
+    val trimmed = title.trim()
+    val cut = TITLE_SUBTITLE_SEPARATORS.mapNotNull { sep -> trimmed.indexOf(sep).takeIf { it > 0 } }.minOrNull()
+    return (if (cut != null) trimmed.substring(0, cut).trim() else trimmed).ifBlank { trimmed }
+}
+
 /** One month as a grid of days; days in [days] are filled in. [showTitles] writes the workout's name under its day. */
 @Composable
-private fun MonthGrid(
+internal fun MonthGrid(
     month: YearMonth,
     days: Map<LocalDate, List<WorkoutSession>>,
     today: LocalDate,
@@ -558,15 +572,28 @@ private fun MonthGrid(
                             }
                         }
                         if (showTitles) {
-                            Text(
-                                text = when {
-                                    sessions.isEmpty() -> ""
-                                    sessions.size == 1 -> sessions[0].title
-                                    else -> "${sessions.size} workouts"
-                                },
-                                color = Muted, fontSize = 9.sp, maxLines = 1, overflow = TextOverflow.Clip,
-                                modifier = Modifier.padding(horizontal = 1.dp),
-                            )
+                            // A two-line slot under every day so the week rows line up: the short
+                            // routine name wrapped at words (ending in "…" if still too long), or on a
+                            // day with several workouts, the first name on one line and "+N more".
+                            val labelModifier = Modifier.fillMaxWidth().padding(horizontal = 1.dp)
+                            val name = sessions.firstOrNull()?.let { calendarShortTitle(it.title) }.orEmpty()
+                            val tag = if (date != null && sessions.isNotEmpty()) Modifier.testTag("calendar_day_label_$date") else Modifier
+                            if (sessions.size > 1) {
+                                Text(
+                                    text = name, color = OnSurface, fontSize = 10.sp, lineHeight = 12.sp, textAlign = TextAlign.Center,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = labelModifier.then(tag),
+                                )
+                                Text(
+                                    text = "+${sessions.size - 1} more", color = Primary, fontSize = 10.sp, lineHeight = 12.sp,
+                                    fontWeight = FontWeight.Bold, textAlign = TextAlign.Center, maxLines = 1,
+                                    modifier = labelModifier.testTag("calendar_day_more_$date"),
+                                )
+                            } else {
+                                Text(
+                                    text = name, color = OnSurface, fontSize = 10.sp, lineHeight = 12.sp, textAlign = TextAlign.Center,
+                                    maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis, modifier = labelModifier.then(tag),
+                                )
+                            }
                         }
                     }
                 }

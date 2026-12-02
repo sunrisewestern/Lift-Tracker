@@ -36,6 +36,8 @@ import com.lifttracker.app.domain.HealthConnectPermissionItem
 import com.lifttracker.app.domain.HeartRateSamplePoint
 import com.lifttracker.app.domain.MuscleGroup
 import com.lifttracker.app.domain.RepType
+import com.lifttracker.app.domain.PlateCalculator
+import com.lifttracker.app.domain.PlateLoad
 import com.lifttracker.app.domain.RoutineTemplate
 import com.lifttracker.app.domain.RoutineTemplateExercise
 import com.lifttracker.app.domain.SampleCatalog
@@ -393,6 +395,12 @@ class LiftTrackerViewModel : ViewModel() {
     var defaultRestTimerSeconds by mutableIntStateOf(90)
     var autoStartRestTimer by mutableStateOf(true)
     var showRpeColumn by mutableStateOf(true)
+    /** Barbell plate loading hint under barbell sets; bar and plates are kept per unit. */
+    var showPlateCalculator by mutableStateOf(true)
+    var barWeightKg by mutableDoubleStateOf(PlateCalculator.DEFAULT_BAR_KG)
+    var barWeightLbs by mutableDoubleStateOf(PlateCalculator.DEFAULT_BAR_LBS)
+    var platesKg by mutableStateOf(PlateCalculator.DEFAULT_PLATES_KG)
+    var platesLbs by mutableStateOf(PlateCalculator.DEFAULT_PLATES_LBS)
     var preferAnimatedExerciseGif by mutableStateOf(true)
     var keepScreenAwake by mutableStateOf(true)
     var themeConfig by mutableStateOf(ThemeConfig())
@@ -402,6 +410,16 @@ class LiftTrackerViewModel : ViewModel() {
 
     val activeWeightStepDisplayValue: Double
         get() = if (weightUnit == WeightUnit.KG) weightIncrementKg else weightIncrementLbs
+
+    val activeBarWeight: Double
+        get() = if (weightUnit == WeightUnit.KG) barWeightKg else barWeightLbs
+
+    val activePlates: List<Double>
+        get() = if (weightUnit == WeightUnit.KG) platesKg else platesLbs
+
+    /** Plates per side for a set of [weightKg], in the unit shown; null when it can't be loaded. */
+    fun plateLoadFor(weightKg: Double): PlateLoad? =
+        PlateCalculator.load(WorkoutMechanics.convertWeightForDisplay(weightKg, weightUnit), activeBarWeight, activePlates)
 
     val activeWeightStepDeltaKg: Double
         get() = if (weightUnit == WeightUnit.KG) {
@@ -774,6 +792,11 @@ class LiftTrackerViewModel : ViewModel() {
         defaultRestTimerSeconds = sp.getInt("default_rest_timer_seconds", 90)
         autoStartRestTimer = sp.getBoolean("auto_start_rest_timer", true)
         showRpeColumn = sp.getBoolean("show_rpe_column", true)
+        showPlateCalculator = sp.getBoolean("show_plate_calculator", true)
+        barWeightKg = sp.getFloat("bar_weight_kg", PlateCalculator.DEFAULT_BAR_KG.toFloat()).toDouble()
+        barWeightLbs = sp.getFloat("bar_weight_lbs", PlateCalculator.DEFAULT_BAR_LBS.toFloat()).toDouble()
+        platesKg = PlateCalculator.parsePlates(sp.getString("plates_kg", null), PlateCalculator.DEFAULT_PLATES_KG)
+        platesLbs = PlateCalculator.parsePlates(sp.getString("plates_lbs", null), PlateCalculator.DEFAULT_PLATES_LBS)
         restTimerVolumeSetting = sp.getString("rest_timer_volume", "normal") ?: "normal"
         restAlertEnabled = sp.getBoolean(RestTimerAlerts.KEY_ENABLED, true)
         restAlertSoundUri = sp.getString(RestTimerAlerts.KEY_SOUND_URI, null)
@@ -948,6 +971,11 @@ class LiftTrackerViewModel : ViewModel() {
             putInt("default_rest_timer_seconds", defaultRestTimerSeconds)
             putBoolean("auto_start_rest_timer", autoStartRestTimer)
             putBoolean("show_rpe_column", showRpeColumn)
+            putBoolean("show_plate_calculator", showPlateCalculator)
+            putFloat("bar_weight_kg", barWeightKg.toFloat())
+            putFloat("bar_weight_lbs", barWeightLbs.toFloat())
+            putString("plates_kg", PlateCalculator.encodePlates(platesKg))
+            putString("plates_lbs", PlateCalculator.encodePlates(platesLbs))
             putString("rest_timer_volume", restTimerVolumeSetting)
             putFloat("rest_timer_volume_float", restTimerVolumeFloat)
             putBoolean(RestTimerAlerts.KEY_ENABLED, restAlertEnabled)
@@ -1139,6 +1167,26 @@ class LiftTrackerViewModel : ViewModel() {
         saveSettingsToPrefs()
     }
 
+    fun updateShowPlateCalculator(enabled: Boolean) {
+        showPlateCalculator = enabled
+        saveSettingsToPrefs()
+    }
+
+    fun updateBarWeightInCurrentUnit(weight: Double) {
+        if (weightUnit == WeightUnit.KG) barWeightKg = weight else barWeightLbs = weight
+        saveSettingsToPrefs()
+    }
+
+    /** Adds or removes one plate size for the current unit; the last size can't be removed. */
+    fun togglePlateInCurrentUnit(plate: Double) {
+        val current = activePlates
+        val next = if (plate in current) current - plate else current + plate
+        if (next.isEmpty()) return
+        val sorted = next.distinct().sortedDescending()
+        if (weightUnit == WeightUnit.KG) platesKg = sorted else platesLbs = sorted
+        saveSettingsToPrefs()
+    }
+
     fun updateRestTimerVolume(setting: String) {
         restTimerVolumeSetting = setting
         restTimerVolumeFloat = WorkoutMechanics.timerVolumeFromSetting(setting)
@@ -1219,6 +1267,11 @@ class LiftTrackerViewModel : ViewModel() {
         defaultRestTimerSeconds = 90
         autoStartRestTimer = true
         showRpeColumn = true
+        showPlateCalculator = true
+        barWeightKg = PlateCalculator.DEFAULT_BAR_KG
+        barWeightLbs = PlateCalculator.DEFAULT_BAR_LBS
+        platesKg = PlateCalculator.DEFAULT_PLATES_KG
+        platesLbs = PlateCalculator.DEFAULT_PLATES_LBS
         restTimerVolumeSetting = "normal"
         restTimerVolumeFloat = WorkoutMechanics.TIMER_VOLUME_NORMAL
         preferAnimatedExerciseGif = true

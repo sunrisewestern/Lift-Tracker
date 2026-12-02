@@ -194,6 +194,8 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.zIndex
 import com.lifttracker.app.domain.CustomExerciseCodec
+import com.lifttracker.app.domain.EquipmentType
+import com.lifttracker.app.domain.PlateCalculator
 import com.lifttracker.app.domain.ExerciseDefinition
 import com.lifttracker.app.domain.ExerciseSearch
 import com.lifttracker.app.domain.ExerciseMeasure
@@ -3111,6 +3113,8 @@ private fun WorkoutExerciseCard(
                 Text("✓", color = TextSecondary, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.width(36.dp), textAlign = TextAlign.Center)
             }
 
+            val showPlates = viewModel.showPlateCalculator && exDef?.equipment == EquipmentType.BARBELL &&
+                entry.measure.usesWeight && !entry.measure.weightOptional
             entry.sets.forEachIndexed { setIdx, setItem ->
                 key(setItem.id) {
                     SetRowItem(
@@ -3130,6 +3134,24 @@ private fun WorkoutExerciseCard(
                         onSelectRpe = { newRpe -> viewModel.updateSetRpe(exerciseIndex, setIdx, newRpe) },
                         onToggleComplete = { viewModel.toggleSetCompleted(exerciseIndex, setIdx) }
                     )
+                    // Plates per side for the sets still to lift on a barbell.
+                    if (showPlates && !setItem.completed && setItem.weightKg > 0.0) {
+                        val unit = viewModel.weightUnit
+                        val bar = viewModel.activeBarWeight
+                        val plates = viewModel.activePlates
+                        val target = WorkoutMechanics.convertWeightForDisplay(setItem.weightKg, unit)
+                        val load = remember(target, bar, plates) { viewModel.plateLoadFor(setItem.weightKg) }
+                        PlateLoadHint(
+                            target = target,
+                            load = load,
+                            bar = bar,
+                            unit = unit.label,
+                            onUseWeight = { viewModel.setSetWeightInCurrentUnit(exerciseIndex, setIdx, it) },
+                            modifier = Modifier
+                                .padding(start = 48.dp, bottom = 2.dp)
+                                .testTag("plate_hint_${setItem.id}")
+                        )
+                    }
                 }
             }
 
@@ -5873,6 +5895,9 @@ private fun WorkoutSettingsSubScreen(
             }
         }
 
+        item { SectionHeader("Barbell Plates") }
+        item { BarbellPlatesSettingsCard(viewModel) }
+
         item { SectionHeader("Rest Timer") }
         item {
             Card(
@@ -5948,6 +5973,68 @@ private fun WorkoutSettingsSubScreen(
                         onCheckedChange = { viewModel.updateKeepScreenAwake(it) }
                     )
                 }
+            }
+        }
+    }
+}
+
+/** Plate loading hint: on/off, the bar's weight and which plate sizes the gym has, per unit. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BarbellPlatesSettingsCard(viewModel: LiftTrackerViewModel) {
+    val kg = viewModel.weightUnit == WeightUnit.KG
+    val unit = viewModel.weightUnit.label
+    val barOptions = if (kg) PlateCalculator.BAR_OPTIONS_KG else PlateCalculator.BAR_OPTIONS_LBS
+    val plateOptions = if (kg) PlateCalculator.PLATE_OPTIONS_KG else PlateCalculator.PLATE_OPTIONS_LBS
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = CardDark),
+        border = BorderStroke(1.dp, CardOutline),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SettingToggleRow(
+                title = "Plate Loading Guide",
+                subtitle = "Show the plates for each side under barbell sets",
+                checked = viewModel.showPlateCalculator,
+                onCheckedChange = { viewModel.updateShowPlateCalculator(it) }
+            )
+            if (viewModel.showPlateCalculator) {
+                HorizontalDivider(color = CardElevated)
+                Text("Bar Weight (${unit.uppercase(Locale.US)})", color = TextPrimary, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                SegmentedSwitcher(
+                    selectedIndex = barOptions.indexOf(viewModel.activeBarWeight).coerceAtLeast(0),
+                    options = barOptions.map { "${PlateCalculator.formatWeight(it)} $unit" },
+                    onSelect = { idx -> viewModel.updateBarWeightInCurrentUnit(barOptions[idx]) }
+                )
+                HorizontalDivider(color = CardElevated)
+                Text("Available Plates (${unit.uppercase(Locale.US)})", color = TextPrimary, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val active = viewModel.activePlates
+                    (plateOptions + active).distinct().sortedDescending().forEach { plate ->
+                        val on = plate in active
+                        Text(
+                            text = PlateCalculator.formatWeight(plate),
+                            color = if (on) MaterialTheme.colorScheme.onSecondary else TextSecondary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (on) AccentCyan else CardElevated)
+                                .clickable { viewModel.togglePlateInCurrentUnit(plate) }
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .testTag("plate_option_${PlateCalculator.formatWeight(plate)}")
+                        )
+                    }
+                }
+                Text(
+                    "Tap a size to add or remove it. Plates are loaded in pairs, one on each side.",
+                    color = TextSecondary,
+                    fontSize = 11.sp
+                )
             }
         }
     }
