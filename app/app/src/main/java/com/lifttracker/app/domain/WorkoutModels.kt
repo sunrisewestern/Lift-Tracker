@@ -171,6 +171,27 @@ object WorkoutMechanics {
         }
     }
 
+    /**
+     * The exercise being worked on: the one whose set was ticked off most recently while it still
+     * has sets to do, else the next exercise after it with sets left, else the first with sets
+     * left anywhere, else the last exercise. Null when nothing is logged yet or [exercises] is empty.
+     */
+    fun currentExerciseIndex(exercises: List<WorkoutExerciseEntry>): Int? {
+        if (exercises.isEmpty()) return null
+        val lastDone = exercises.indices
+            .flatMap { idx -> exercises[idx].sets.filter { it.completed }.map { idx to it.completedAtEpochMs } }
+            // Stable sort: among sets with the same time, the later one in the list wins.
+            .sortedBy { it.second }
+            .lastOrNull()
+            ?.first
+            ?: return null
+        fun hasSetsLeft(idx: Int) = exercises[idx].sets.any { !it.completed }
+        if (hasSetsLeft(lastDone)) return lastDone
+        return ((lastDone + 1) until exercises.size).firstOrNull(::hasSetsLeft)
+            ?: exercises.indices.firstOrNull(::hasSetsLeft)
+            ?: exercises.lastIndex
+    }
+
     /** One-line description of a set for the way its exercise is tracked, e.g. "100 kg × 8", "0:45", "40 kg × 30 m". */
     fun formatSetSummary(set: WorkoutSetEntry, measure: ExerciseMeasure, unit: WeightUnit): String {
         val load = formatWeight(set.weightKg, unit)
@@ -344,7 +365,9 @@ data class WorkoutSetEntry(
     /** Used by [ExerciseMeasure.DURATION] exercises (e.g. dead hang). */
     val durationSeconds: Int = 0,
     /** Used by [ExerciseMeasure.WEIGHT_DISTANCE] exercises (e.g. farmers walk). */
-    val distanceMeters: Double = 0.0
+    val distanceMeters: Double = 0.0,
+    /** When the set was ticked off (epoch ms); 0 when not completed or logged before this was recorded. */
+    val completedAtEpochMs: Long = 0L
 )
 
 data class WorkoutExerciseEntry(
@@ -371,7 +394,9 @@ data class WorkoutSession(
     val syncedToHealthConnect: Boolean = false,
     val archived: Boolean = false,
     /** Heart rate samples streamed from the watch during the session. */
-    val heartRateSamples: List<HeartRateSamplePoint> = emptyList()
+    val heartRateSamples: List<HeartRateSamplePoint> = emptyList(),
+    /** The routine the workout was started from; blank for an empty workout or one logged before this was recorded. */
+    val routineId: String = ""
 ) {
     val durationSeconds: Long
         get() = (endTimeEpochSeconds - startTimeEpochSeconds).coerceAtLeast(0L)

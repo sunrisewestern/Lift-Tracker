@@ -1858,8 +1858,24 @@ private fun WorkoutSessionLogCard(
                     viewModel.openWorkoutSessionDetailLayer(session.id)
                 }
             )
+            val sourceRoutine = viewModel.sourceRoutineOf(session)
+            if (sourceRoutine != null) {
+                DropdownMenuItem(
+                    text = { Text("🔄 Update \"${sourceRoutine.title}\"", color = AccentCyan, fontWeight = FontWeight.SemiBold) },
+                    onClick = {
+                        showOptionsMenu = false
+                        confirmUpdateRoutineFromSession(viewModel, session, sourceRoutine.title)
+                    }
+                )
+            }
             DropdownMenuItem(
-                text = { Text("📋 Save as Routine", color = AccentCyan, fontWeight = FontWeight.SemiBold) },
+                text = {
+                    Text(
+                        text = if (sourceRoutine != null) "📋 Save as New Routine" else "📋 Save as Routine",
+                        color = AccentCyan,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                },
                 onClick = {
                     showOptionsMenu = false
                     viewModel.convertWorkoutSessionToRoutine(session)
@@ -1904,6 +1920,23 @@ private fun WorkoutSessionDetailLayerScreen(viewModel: LiftTrackerViewModel) {
         SimpleDateFormat("EEE, MMM dd, yyyy • HH:mm", Locale.US)
             .format(Date(session.endTimeEpochSeconds * 1000L))
     }
+    val sourceRoutine = viewModel.sourceRoutineOf(session)
+    var showRoutineChoice by remember { mutableStateOf(false) }
+    var routineNote by remember(session.id) { mutableStateOf<String?>(null) }
+    if (showRoutineChoice && sourceRoutine != null) {
+        RoutineSaveChoiceDialog(
+            routineTitle = sourceRoutine.title,
+            onUpdate = {
+                showRoutineChoice = false
+                viewModel.updateSourceRoutineFromSession(session)?.let { routineNote = "Updated \"${it.title}\" from this workout." }
+            },
+            onSaveNew = {
+                showRoutineChoice = false
+                routineNote = "Saved \"${viewModel.convertWorkoutSessionToRoutine(session).title}\" to Routines."
+            },
+            onDismiss = { showRoutineChoice = false }
+        )
+    }
 
     Surface(
         color = BgDark,
@@ -1931,8 +1964,12 @@ private fun WorkoutSessionDetailLayerScreen(viewModel: LiftTrackerViewModel) {
                         fontSize = 14.sp,
                         fontWeight = FontWeight.ExtraBold
                     )
-                    SmallActionChip("📋 Save Routine") {
-                        viewModel.convertWorkoutSessionToRoutine(session)
+                    SmallActionChip(if (sourceRoutine != null) "📋 Routine…" else "📋 Save Routine") {
+                        if (sourceRoutine != null) {
+                            showRoutineChoice = true
+                        } else {
+                            routineNote = "Saved \"${viewModel.convertWorkoutSessionToRoutine(session).title}\" to Routines."
+                        }
                     }
                 }
             }
@@ -1943,10 +1980,29 @@ private fun WorkoutSessionDetailLayerScreen(viewModel: LiftTrackerViewModel) {
                     .weight(1f)
                     .navigationBarsPadding()
                     .imePadding()
-                    .padding(horizontal = 14.dp),
+                    .padding(horizontal = 14.dp)
+                    .testTag("workout_detail_list"),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item { Spacer(modifier = Modifier.height(4.dp)) }
+
+                routineNote?.let { note ->
+                    item {
+                        Text(
+                            text = note,
+                            color = AccentGreen,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(AccentGreen.copy(alpha = 0.16f))
+                                .clickable { routineNote = null }
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                .testTag("workout_detail_routine_note")
+                        )
+                    }
+                }
 
                 item {
                     Card(
@@ -2041,6 +2097,8 @@ private fun WorkoutSessionDetailLayerScreen(viewModel: LiftTrackerViewModel) {
                         }
                     }
                 }
+
+                item { SessionAnalysisCard(viewModel, session) }
 
                 item { WorkoutAiAnalysisCard(viewModel, session) }
 
@@ -2183,6 +2241,8 @@ private fun ActiveWorkoutSessionLayer(viewModel: LiftTrackerViewModel) {
     var pickerQuery by remember { mutableStateOf("") }
     var showFinishConfirmDialog by remember { mutableStateOf(false) }
     var showDiscardConfirmDialog by remember { mutableStateOf(false) }
+    var showRoutineChoiceDialog by remember { mutableStateOf(false) }
+    var alsoUpdateRoutine by remember { mutableStateOf(false) }
     val exerciseReorder = rememberHoldToReorderState()
 
     val listState = rememberLazyListState()
@@ -2198,6 +2258,21 @@ private fun ActiveWorkoutSessionLayer(viewModel: LiftTrackerViewModel) {
         } else {
             scope.launch { drawerOffsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMediumLow)) }
         }
+    }
+
+    // Opening the workout jumps to the exercise in progress (or the next one), not the top.
+    // Keyed on the open flag too, for a reopen while the closing animation still holds this screen.
+    LaunchedEffect(viewModel.isWorkoutLayerOpen) {
+        if (!viewModel.isWorkoutLayerOpen) return@LaunchedEffect
+        val target = WorkoutMechanics.currentExerciseIndex(viewModel.activeExercises.toList())
+        if (target == null || target == 0) {
+            // The first exercise sits right under the session banner: keep the banner in view.
+            if (target == 0) listState.scrollToItem(0)
+            return@LaunchedEffect
+        }
+        // Items above the exercise cards: top spacer, the optional message card, the session banner.
+        val itemsAbove = 2 + (if (viewModel.workoutBannerMessage != null) 1 else 0)
+        listState.scrollToItem(itemsAbove + target)
     }
 
     LaunchedEffect(listState.isScrollInProgress) {
@@ -2241,20 +2316,46 @@ private fun ActiveWorkoutSessionLayer(viewModel: LiftTrackerViewModel) {
 
     if (showFinishConfirmDialog) {
         AlertDialog(
-            onDismissRequest = { showFinishConfirmDialog = false },
+            onDismissRequest = {
+                showFinishConfirmDialog = false
+                alsoUpdateRoutine = false
+            },
             containerColor = CardDark,
             titleContentColor = TextPrimary,
             textContentColor = TextSecondary,
             title = { Text("Finish Workout Session?", fontWeight = FontWeight.Bold) },
             text = {
-                Text(
-                    "Save \"${viewModel.activeWorkoutTitle}\" (${viewModel.activeCompletedSets}/${viewModel.activeTotalSets} sets completed, ${WorkoutMechanics.formatDuration(viewModel.workoutElapsedSeconds)}) to workout history?"
-                )
+                Column {
+                    Text(
+                        "Save \"${viewModel.activeWorkoutTitle}\" (${viewModel.activeCompletedSets}/${viewModel.activeTotalSets} sets completed, ${WorkoutMechanics.formatDuration(viewModel.workoutElapsedSeconds)}) to workout history?"
+                    )
+                    val sourceRoutine = viewModel.activeSourceRoutine
+                    if (sourceRoutine != null && viewModel.activeExercises.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { alsoUpdateRoutine = !alsoUpdateRoutine }
+                                .testTag("finish_update_routine")
+                        ) {
+                            Checkbox(checked = alsoUpdateRoutine, onCheckedChange = { alsoUpdateRoutine = it })
+                            Text(
+                                text = "Also update \"${sourceRoutine.title}\" with this workout's exercises and sets",
+                                color = TextPrimary,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                }
             },
             confirmButton = {
                 Button(
                     onClick = {
                         showFinishConfirmDialog = false
+                        if (alsoUpdateRoutine) viewModel.updateSourceRoutineFromActiveWorkout()
+                        alsoUpdateRoutine = false
                         viewModel.finishActiveWorkout()
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = AccentGreen)
@@ -2263,10 +2364,29 @@ private fun ActiveWorkoutSessionLayer(viewModel: LiftTrackerViewModel) {
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showFinishConfirmDialog = false }) {
+                TextButton(onClick = {
+                    showFinishConfirmDialog = false
+                    alsoUpdateRoutine = false
+                }) {
                     Text("Cancel", color = TextSecondary)
                 }
             }
+        )
+    }
+
+    val choiceRoutine = viewModel.activeSourceRoutine
+    if (showRoutineChoiceDialog && choiceRoutine != null) {
+        RoutineSaveChoiceDialog(
+            routineTitle = choiceRoutine.title,
+            onUpdate = {
+                showRoutineChoiceDialog = false
+                viewModel.updateSourceRoutineFromActiveWorkout()
+            },
+            onSaveNew = {
+                showRoutineChoiceDialog = false
+                viewModel.saveCurrentWorkoutAsRoutine()
+            },
+            onDismiss = { showRoutineChoiceDialog = false }
         )
     }
 
@@ -2405,7 +2525,8 @@ private fun ActiveWorkoutSessionLayer(viewModel: LiftTrackerViewModel) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
-                        .padding(horizontal = 14.dp),
+                        .padding(horizontal = 14.dp)
+                        .testTag("active_workout_list"),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                 item { Spacer(modifier = Modifier.height(4.dp)) }
@@ -2506,12 +2627,26 @@ private fun ActiveWorkoutSessionLayer(viewModel: LiftTrackerViewModel) {
                                 )
                             }
 
+                            val sourceRoutine = viewModel.activeSourceRoutine
                             OutlinedButton(
-                                onClick = { viewModel.saveCurrentWorkoutAsRoutine() },
+                                onClick = {
+                                    if (sourceRoutine != null) {
+                                        showRoutineChoiceDialog = true
+                                    } else {
+                                        viewModel.saveCurrentWorkoutAsRoutine()
+                                    }
+                                },
                                 enabled = viewModel.activeExercises.isNotEmpty(),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("active_workout_save_routine")
                             ) {
-                                Text("📋 Save as Routine", color = AccentCyan, fontWeight = FontWeight.Bold, maxLines = 1)
+                                Text(
+                                    text = if (sourceRoutine != null) "📋 Update Routine" else "📋 Save as Routine",
+                                    color = AccentCyan,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
                             }
                         }
 
@@ -2550,6 +2685,49 @@ private fun ActiveWorkoutSessionLayer(viewModel: LiftTrackerViewModel) {
 
         HoldToReorderOverlay(exerciseReorder)
     }
+}
+
+/** Asks whether a workout should update the routine it came from or become a new routine. */
+@Composable
+private fun RoutineSaveChoiceDialog(
+    routineTitle: String,
+    onUpdate: () -> Unit,
+    onSaveNew: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CardDark,
+        titleContentColor = TextPrimary,
+        textContentColor = TextSecondary,
+        title = { Text("Save to a routine", fontWeight = FontWeight.Bold) },
+        text = {
+            Text(
+                "Update \"$routineTitle\" to this workout's exercises and sets (its name, folder and notes stay), or save it as a new routine?"
+            )
+        },
+        confirmButton = {
+            Button(onClick = onUpdate, modifier = Modifier.testTag("routine_choice_update")) {
+                Text("Update routine", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onDismiss) { Text("Cancel", color = TextSecondary) }
+                TextButton(onClick = onSaveNew, modifier = Modifier.testTag("routine_choice_new")) {
+                    Text("Save as new", color = AccentCyan)
+                }
+            }
+        }
+    )
+}
+
+private fun confirmUpdateRoutineFromSession(viewModel: LiftTrackerViewModel, session: WorkoutSession, routineTitle: String) {
+    viewModel.requestConfirmation(
+        title = "Update routine?",
+        message = "\"$routineTitle\" will get this workout's exercises and sets. Its name, folder and notes stay the same.",
+        confirmLabel = "Update"
+    ) { viewModel.updateSourceRoutineFromSession(session) }
 }
 
 @Composable

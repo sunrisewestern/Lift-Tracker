@@ -146,6 +146,7 @@ class SQLiteWorkoutStorage(private val context: Context) {
                         put("completed", s.completed)
                         if (s.durationSeconds > 0) put("durationSeconds", s.durationSeconds)
                         if (s.distanceMeters > 0.0) put("distanceMeters", s.distanceMeters)
+                        if (s.completedAtEpochMs > 0L) put("completedAtEpochMs", s.completedAtEpochMs)
                     }
                     setsArray.put(sObj)
                 }
@@ -170,6 +171,7 @@ class SQLiteWorkoutStorage(private val context: Context) {
                 put("caloriesBurnedKcal", session.caloriesBurnedKcal)
                 put("syncedToHealthConnect", session.syncedToHealthConnect)
                 put("archived", session.archived)
+                if (session.routineId.isNotBlank()) put("routineId", session.routineId)
                 if (session.heartRateSamples.isNotEmpty()) {
                     val hrArray = JSONArray()
                     for (sample in session.heartRateSamples) {
@@ -212,7 +214,8 @@ class SQLiteWorkoutStorage(private val context: Context) {
                                 rpe = rpeVal,
                                 completed = sObj.optBoolean("completed", false),
                                 durationSeconds = sObj.optInt("durationSeconds", 0),
-                                distanceMeters = sObj.optDouble("distanceMeters", 0.0)
+                                distanceMeters = sObj.optDouble("distanceMeters", 0.0),
+                                completedAtEpochMs = sObj.optLong("completedAtEpochMs", 0L)
                             )
                         )
                     }
@@ -244,7 +247,8 @@ class SQLiteWorkoutStorage(private val context: Context) {
                     caloriesBurnedKcal = root.optDouble("caloriesBurnedKcal", 0.0),
                     syncedToHealthConnect = root.optBoolean("syncedToHealthConnect", false),
                     archived = root.optBoolean("archived", false),
-                    heartRateSamples = heartRateSamples
+                    heartRateSamples = heartRateSamples,
+                    routineId = root.optString("routineId", "")
                 )
             }.getOrNull()
         }

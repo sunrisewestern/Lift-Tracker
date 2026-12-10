@@ -73,6 +73,7 @@ object WorkoutExporter {
                         put("completed", s.completed)
                         if (s.durationSeconds > 0) put("durationSeconds", s.durationSeconds)
                         if (s.distanceMeters > 0.0) put("distanceMeters", s.distanceMeters)
+                        if (s.completedAtEpochMs > 0L) put("completedAt", Instant.ofEpochMilli(s.completedAtEpochMs).toString())
                     }
                 )
             }
@@ -111,6 +112,7 @@ object WorkoutExporter {
             put("averageHeartRateBpm", if (session.averageHeartRateBpm > 0) session.averageHeartRateBpm else JSONObject.NULL)
             put("archived", session.archived)
             put("syncedToHealthConnect", session.syncedToHealthConnect)
+            if (session.routineId.isNotBlank()) put("routineId", session.routineId)
             put("exercises", exercises)
             put("heartRateSamples", heartRate)
         }

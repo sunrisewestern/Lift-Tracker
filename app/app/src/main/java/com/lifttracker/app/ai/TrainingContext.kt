@@ -4,6 +4,7 @@ import com.lifttracker.app.domain.ExerciseDefinition
 import com.lifttracker.app.domain.MuscleGroup
 import com.lifttracker.app.domain.RepType
 import com.lifttracker.app.domain.RoutineTemplate
+import com.lifttracker.app.domain.SessionAnalyzer
 import com.lifttracker.app.domain.SetType
 import com.lifttracker.app.domain.WeightUnit
 import com.lifttracker.app.domain.WorkoutExerciseEntry
@@ -77,12 +78,22 @@ object TrainingContext {
             appendLine("Duration: ${WorkoutMechanics.formatDuration(session.durationSeconds)}")
             appendLine("Working volume: ${WorkoutMechanics.formatWeight(session.totalVolumeKg, unit)}")
             if (session.averageHeartRateBpm > 0) appendLine("Average heart rate: ${session.averageHeartRateBpm} bpm")
+            val analysis = SessionAnalyzer.analyze(session)
+            analysis.heartRate?.let { hr ->
+                appendLine("Heart rate range: ${hr.minBpm}–${hr.maxBpm} bpm")
+                hr.averageRecoveryBpm?.let { appendLine("Average heart rate drop during rests: $it bpm") }
+            }
+            analysis.averageRestSeconds?.let { appendLine("Average rest between sets: ${it}s") }
             if (session.notes.isNotBlank()) appendLine("Notes: ${session.notes}")
-            session.exercises.forEach { ex ->
+            session.exercises.forEachIndexed { idx, ex ->
                 appendLine()
                 append(ex.exerciseTitle)
                 if (ex.notes.isNotBlank()) append(" (${ex.notes})")
-                appendLine(" — rest ${ex.restTimerSeconds}s")
+                append(" — rest ${ex.restTimerSeconds}s")
+                analysis.exercises.getOrNull(idx)?.averageBpm?.let { bpm ->
+                    append(", avg HR $bpm bpm, peak ${analysis.exercises[idx].peakBpm ?: bpm}")
+                }
+                appendLine()
                 ex.sets.forEach { s ->
                     append("  ${s.setNumber}. ${setText(s, unit)}")
                     appendLine(if (s.completed) "" else " (not completed)")

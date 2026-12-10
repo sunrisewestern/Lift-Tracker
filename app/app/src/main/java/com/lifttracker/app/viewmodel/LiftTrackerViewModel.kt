@@ -286,6 +286,8 @@ class LiftTrackerViewModel : ViewModel() {
     var workoutElapsedSeconds by mutableLongStateOf(0L)
     var isTimerPaused by mutableStateOf(false)
     var workoutBannerMessage by mutableStateOf<String?>(null)
+    /** The routine the running workout was started from; null for an empty workout. */
+    var activeRoutineId by mutableStateOf<String?>(null)
 
     private var restRemainingState by mutableIntStateOf(0)
     /** When the running rest ends, on the SystemClock.elapsedRealtime() clock; 0 when no rest is running. */
@@ -1255,6 +1257,7 @@ class LiftTrackerViewModel : ViewModel() {
             }
         }
         onRoutinesChanged()
+        activeRoutineId = null
         seedDefaultActiveExercises()
         ai.clearAnalyses()
         healthExportLogs.clear()
@@ -1505,7 +1508,7 @@ class LiftTrackerViewModel : ViewModel() {
         val ex = routineEditorExercises[exerciseIndex]
         val nextNum = ex.sets.size + 1
         val id = "rt_draft_s_${System.currentTimeMillis()}_$nextNum"
-        val newSet = ex.sets.lastOrNull()?.copy(id = id, setNumber = nextNum, setType = SetType.NORMAL, rpe = null, completed = false)
+        val newSet = ex.sets.lastOrNull()?.copy(id = id, setNumber = nextNum, setType = SetType.NORMAL, rpe = null, completed = false, completedAtEpochMs = 0L)
             ?: defaultSetFor(ex.measure, id, nextNum)
         routineEditorExercises[exerciseIndex] = ex.copy(sets = ex.sets + newSet)
     }
@@ -1763,6 +1766,7 @@ class LiftTrackerViewModel : ViewModel() {
     // --- Active Workout Layer Navigation & Session Actions ---
     fun startEmptyWorkoutSession(title: String = "Freestyle Workout") {
         activeExercises.clear()
+        activeRoutineId = null
         activeWorkoutTitle = title
         activeWorkoutNotes = ""
         workoutElapsedSeconds = 0L
@@ -1810,17 +1814,16 @@ class LiftTrackerViewModel : ViewModel() {
         restTimerRemainingSeconds = 0
         workoutBannerMessage = null
         activeExercises.clear()
+        activeRoutineId = null
         activeHeartRateSamples.clear()
         liveHeartRateBpm = 0
         publishWearState()
         sendWearMessage(WearProtocol.MSG_WORKOUT_FINISHED, "discarded")
     }
 
-    fun saveCurrentWorkoutAsRoutine(customTitle: String? = null): RoutineTemplate? {
-        if (activeExercises.isEmpty()) return null
-        val routineTitle = customTitle?.trim()?.takeIf { it.isNotEmpty() }
-            ?: "${activeWorkoutTitle.ifBlank { "Custom Workout" }} (Routine)"
-        val templateExercises = activeExercises.map { ex ->
+    /** Routine exercises (targets and every set, none completed) built from logged workout exercises. */
+    private fun templateExercisesFrom(entries: List<WorkoutExerciseEntry>): List<RoutineTemplateExercise> =
+        entries.map { ex ->
             val refSet = ex.sets.firstOrNull { it.setType != SetType.WARMUP } ?: ex.sets.firstOrNull()
             RoutineTemplateExercise(
                 exerciseId = ex.exerciseId,
@@ -1830,16 +1833,66 @@ class LiftTrackerViewModel : ViewModel() {
                 targetWeightKg = refSet?.weightKg ?: 60.0,
                 restSeconds = ex.restTimerSeconds,
                 repType = refSet?.repType ?: RepType.REPS,
-                sets = ex.sets.mapIndexed { idx, s -> s.copy(setNumber = idx + 1, completed = false) },
+                sets = ex.sets.mapIndexed { idx, s ->
+                    s.copy(setNumber = idx + 1, rpe = null, completed = false, completedAtEpochMs = 0L)
+                },
                 measure = ex.measure
             )
         }
+
+    /** The routine the running workout was started from, while it still exists. */
+    val activeSourceRoutine: RoutineTemplate?
+        get() = activeRoutineId?.let { id -> routines.find { it.id == id } }
+
+    /**
+     * The routine a logged workout came from: by the routine id it was saved with, or, for a
+     * workout logged before ids were kept, the one routine with exactly the workout's title.
+     */
+    fun sourceRoutineOf(session: WorkoutSession): RoutineTemplate? {
+        if (session.routineId.isNotBlank()) {
+            return routines.find { it.id == session.routineId }
+        }
+        return routines.filter { it.title == session.title }.singleOrNull()
+    }
+
+    /** Replaces [routineId]'s exercises and sets with [entries]; its name, folder and notes stay. */
+    private fun overwriteRoutineExercises(routineId: String, entries: List<WorkoutExerciseEntry>): RoutineTemplate? {
+        if (entries.isEmpty()) return null
+        val idx = routines.indexOfFirst { it.id == routineId }
+        if (idx < 0) return null
+        val updated = routines[idx].copy(exercises = templateExercisesFrom(entries))
+        routines[idx] = updated
+        onRoutinesChanged()
+        return updated
+    }
+
+    /** Writes the running workout's exercises and sets back into the routine it was started from. */
+    fun updateSourceRoutineFromActiveWorkout(): RoutineTemplate? {
+        val routine = activeSourceRoutine ?: return null
+        val updated = overwriteRoutineExercises(routine.id, activeExercises.toList()) ?: return null
+        workoutBannerMessage = "Updated \"${updated.title}\" with this workout."
+        return updated
+    }
+
+    /** Writes a logged workout's exercises and sets back into the routine it came from. */
+    fun updateSourceRoutineFromSession(session: WorkoutSession): RoutineTemplate? {
+        val routine = sourceRoutineOf(session) ?: return null
+        val updated = overwriteRoutineExercises(routine.id, session.exercises) ?: return null
+        routinesStatusMessage = "Updated \"${updated.title}\" from this workout."
+        workoutBannerMessage = "Updated \"${updated.title}\" from this workout."
+        return updated
+    }
+
+    fun saveCurrentWorkoutAsRoutine(customTitle: String? = null): RoutineTemplate? {
+        if (activeExercises.isEmpty()) return null
+        val routineTitle = customTitle?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "${activeWorkoutTitle.ifBlank { "Custom Workout" }} (Routine)"
         val created = RoutineTemplate(
             id = "rt_from_active_${System.currentTimeMillis()}",
             folderName = "",
             title = routineTitle,
             notes = activeWorkoutNotes.ifBlank { "Saved from active workout session." },
-            exercises = templateExercises
+            exercises = templateExercisesFrom(activeExercises)
         )
         routines.add(0, created)
         onRoutinesChanged()
@@ -1848,26 +1901,12 @@ class LiftTrackerViewModel : ViewModel() {
     }
 
     fun convertWorkoutSessionToRoutine(session: WorkoutSession): RoutineTemplate {
-        val templateExercises = session.exercises.map { ex ->
-            val refSet = ex.sets.firstOrNull { it.setType != SetType.WARMUP } ?: ex.sets.firstOrNull()
-            RoutineTemplateExercise(
-                exerciseId = ex.exerciseId,
-                exerciseTitle = ex.exerciseTitle,
-                targetSets = ex.sets.size.coerceAtLeast(1),
-                targetReps = refSet?.reps ?: 8,
-                targetWeightKg = refSet?.weightKg ?: 60.0,
-                restSeconds = ex.restTimerSeconds,
-                repType = refSet?.repType ?: RepType.REPS,
-                sets = ex.sets.mapIndexed { idx, s -> s.copy(setNumber = idx + 1, completed = false) },
-                measure = ex.measure
-            )
-        }
         val created = RoutineTemplate(
             id = "rt_from_wk_${System.currentTimeMillis()}",
             folderName = "",
             title = "${session.title} (Routine)",
             notes = session.notes.ifBlank { "Converted from logged workout." },
-            exercises = templateExercises
+            exercises = templateExercisesFrom(session.exercises)
         )
         routines.add(0, created)
         onRoutinesChanged()
@@ -1910,7 +1949,10 @@ class LiftTrackerViewModel : ViewModel() {
         val currentSet = ex.sets[setIndex]
         val updatedCompleted = !currentSet.completed
         val updatedSets = ex.sets.toMutableList()
-        updatedSets[setIndex] = currentSet.copy(completed = updatedCompleted)
+        updatedSets[setIndex] = currentSet.copy(
+            completed = updatedCompleted,
+            completedAtEpochMs = if (updatedCompleted) System.currentTimeMillis() else 0L
+        )
         activeExercises[exerciseIndex] = ex.copy(sets = updatedSets)
 
         if (updatedCompleted) {
@@ -2012,7 +2054,7 @@ class LiftTrackerViewModel : ViewModel() {
         val id = "set_${System.currentTimeMillis()}_$nextNum"
         val newSet = lastSet?.copy(
             id = id, setNumber = nextNum, setType = SetType.NORMAL,
-            previousText = setSummary(lastSet, ex.measure), rpe = null, completed = false
+            previousText = setSummary(lastSet, ex.measure), rpe = null, completed = false, completedAtEpochMs = 0L
         ) ?: defaultSetFor(ex.measure, id, nextNum)
         activeExercises[exerciseIndex] = ex.copy(sets = ex.sets + newSet)
         publishWearState()
@@ -2131,7 +2173,8 @@ class LiftTrackerViewModel : ViewModel() {
         val wasActive = isWorkoutActive
         var finishedSessionId: String? = null
         if (activeExercises.isNotEmpty()) {
-            val nowSec = System.currentTimeMillis() / 1000L
+            // Rounded up, so a set or heart rate sample from the last fraction of a second still falls inside.
+            val nowSec = (System.currentTimeMillis() + 999L) / 1000L
             val startSec = nowSec - workoutElapsedSeconds.coerceAtLeast(60L)
             val samples = activeHeartRateSamples
                 .filter { it.heartRateTimestampMs in (startSec * 1000L)..(nowSec * 1000L) }
@@ -2145,7 +2188,8 @@ class LiftTrackerViewModel : ViewModel() {
                 averageHeartRateBpm = if (samples.isEmpty()) 0 else samples.map { it.heartRate }.average().toInt(),
                 caloriesBurnedKcal = activeEstimatedCalories,
                 syncedToHealthConnect = false,
-                heartRateSamples = samples
+                heartRateSamples = samples,
+                routineId = activeRoutineId.orEmpty()
             )
             workoutHistory.add(0, completedSession)
             persistWorkoutSessionToDb(completedSession)
@@ -2158,6 +2202,7 @@ class LiftTrackerViewModel : ViewModel() {
         workoutElapsedSeconds = 0L
         restTimerRemainingSeconds = 0
         workoutBannerMessage = null
+        activeRoutineId = null
         activeHeartRateSamples.clear()
         liveHeartRateBpm = 0
         selectedTab = MainTab.WORKOUT
@@ -2174,6 +2219,7 @@ class LiftTrackerViewModel : ViewModel() {
     }
 
     fun startRoutineAsWorkout(routine: RoutineTemplate) {
+        activeRoutineId = routine.id
         activeWorkoutTitle = routine.title
         activeWorkoutNotes = routine.notes
         workoutElapsedSeconds = 0L
@@ -2191,7 +2237,8 @@ class LiftTrackerViewModel : ViewModel() {
                         setNumber = sIdx + 1,
                         previousText = setSummary(s, rEx.measure),
                         rpe = null,
-                        completed = false
+                        completed = false,
+                        completedAtEpochMs = 0L
                     )
                 }
             } else {
