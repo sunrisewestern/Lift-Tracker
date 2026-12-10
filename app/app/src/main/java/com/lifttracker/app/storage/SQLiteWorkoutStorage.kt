@@ -131,7 +131,14 @@ class SQLiteWorkoutStorage(private val context: Context) {
     }
 
     companion object {
-        fun serializeWorkoutSession(session: WorkoutSession): StoredWorkoutRow {
+        fun serializeWorkoutSession(session: WorkoutSession): StoredWorkoutRow = StoredWorkoutRow(
+            id = session.id,
+            endTime = session.endTimeEpochSeconds,
+            json = workoutSessionToJson(session).toString()
+        )
+
+        /** The JSON stored for [session]; also embedded in the running workout's draft. */
+        fun workoutSessionToJson(session: WorkoutSession): JSONObject {
             val exercisesArray = JSONArray()
             for (ex in session.exercises) {
                 val setsArray = JSONArray()
@@ -163,7 +170,7 @@ class SQLiteWorkoutStorage(private val context: Context) {
                 }
                 exercisesArray.put(exObj)
             }
-            val root = JSONObject().apply {
+            return JSONObject().apply {
                 put("id", session.id)
                 put("title", session.title)
                 put("startTimeEpochSeconds", session.startTimeEpochSeconds)
@@ -193,11 +200,6 @@ class SQLiteWorkoutStorage(private val context: Context) {
                 }
                 put("exercises", exercisesArray)
             }
-            return StoredWorkoutRow(
-                id = session.id,
-                endTime = session.endTimeEpochSeconds,
-                json = root.toString()
-            )
         }
 
         private fun parseEvents(array: JSONArray?): List<WorkoutEvent> {
@@ -209,9 +211,12 @@ class SQLiteWorkoutStorage(private val context: Context) {
             }
         }
 
-        fun deserializeWorkoutSession(row: StoredWorkoutRow): WorkoutSession? {
+        fun deserializeWorkoutSession(row: StoredWorkoutRow): WorkoutSession? =
+            runCatching { JSONObject(row.json) }.getOrNull()?.let { workoutSessionFromJson(it, row.id, row.endTime) }
+
+        /** Reads [workoutSessionToJson]'s output; [fallbackId] and [fallbackEndTime] fill in what's missing. */
+        fun workoutSessionFromJson(root: JSONObject, fallbackId: String, fallbackEndTime: Long): WorkoutSession? {
             return runCatching {
-                val root = JSONObject(row.json)
                 val exArray = root.optJSONArray("exercises") ?: JSONArray()
                 val exercises = mutableListOf<WorkoutExerciseEntry>()
                 for (i in 0 until exArray.length()) {
@@ -258,10 +263,10 @@ class SQLiteWorkoutStorage(private val context: Context) {
                     HeartRateSamplePoint(pair.optLong(0), pair.optDouble(1, 0.0))
                 }
                 WorkoutSession(
-                    id = root.optString("id", row.id),
+                    id = root.optString("id", fallbackId),
                     title = root.optString("title", "Workout Session"),
-                    startTimeEpochSeconds = root.optLong("startTimeEpochSeconds", row.endTime),
-                    endTimeEpochSeconds = root.optLong("endTimeEpochSeconds", row.endTime),
+                    startTimeEpochSeconds = root.optLong("startTimeEpochSeconds", fallbackEndTime),
+                    endTimeEpochSeconds = root.optLong("endTimeEpochSeconds", fallbackEndTime),
                     notes = root.optString("notes"),
                     exercises = exercises,
                     averageHeartRateBpm = root.optInt("averageHeartRateBpm", 0),

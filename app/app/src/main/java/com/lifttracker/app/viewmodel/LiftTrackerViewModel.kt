@@ -77,7 +77,10 @@ import com.lifttracker.app.backup.WrongPasswordException
 import com.lifttracker.app.notify.RestTimerAlerts
 import com.lifttracker.app.shortcuts.RoutineShortcuts
 import com.lifttracker.app.notify.WorkoutSessionNotification
+import com.lifttracker.app.storage.DraftUndoneTick
 import com.lifttracker.app.storage.SQLiteWorkoutStorage
+import com.lifttracker.app.storage.WorkoutDraft
+import com.lifttracker.app.storage.WorkoutDraftStore
 import com.lifttracker.app.ui.theme.ThemeConfig
 import com.lifttracker.app.wear.WearConnector
 import com.lifttracker.app.wear.WearEventBus
@@ -315,6 +318,7 @@ class LiftTrackerViewModel : ViewModel() {
     private fun logEvent(type: WorkoutEventType, atEpochMs: Long = System.currentTimeMillis(), entryId: String = "", setId: String = "") {
         if (!isWorkoutActive) return
         activeEvents += WorkoutEvent(type, atEpochMs, entryId, setId)
+        markWorkoutDraftChanged()
     }
 
     private fun clearWorkoutEvents() {
@@ -331,6 +335,153 @@ class LiftTrackerViewModel : ViewModel() {
 
     /** Wall-clock time the running workout started; pausing doesn't move it. */
     private var activeStartedAtMs = 0L
+
+    // --- Draft of the running workout, so it survives Android killing the app ---
+    private var workoutDraftStore: WorkoutDraftStore? = null
+    /** Runs the delayed draft save on the main thread; null until a draft store is attached on a device. */
+    private var draftHandler: android.os.Handler? = null
+    /** When the scheduled draft save runs, on the uptimeMillis clock; 0 when none is scheduled. */
+    private var draftSaveDueAtMs = 0L
+    private val draftSaveRunnable = Runnable {
+        draftSaveDueAtMs = 0L
+        saveWorkoutDraftNow()
+    }
+
+    /**
+     * Uses [store] for the running workout's draft and, when no workout is running, brings back
+     * the one it holds. The app attaches its own file in [initializeWithContext]; UI tests attach a
+     * temporary one.
+     */
+    @androidx.annotation.VisibleForTesting
+    internal fun attachWorkoutDraftStore(store: WorkoutDraftStore) {
+        workoutDraftStore = store
+        draftHandler = runCatching { android.os.Handler(android.os.Looper.getMainLooper()) }.getOrNull()
+        if (!isWorkoutActive) store.load()?.let { restoreWorkoutDraft(it) }
+    }
+
+    /**
+     * Saves the draft within [delayMs]; many changes in a row make one write. Heart rate alone
+     * waits longer, since it streams in every few seconds and the draft grows with it.
+     */
+    private fun markWorkoutDraftChanged(delayMs: Long = DRAFT_SAVE_DELAY_MS) {
+        if (!isWorkoutActive) return
+        val handler = draftHandler ?: return
+        val dueAt = android.os.SystemClock.uptimeMillis() + delayMs
+        if (draftSaveDueAtMs in 1L..dueAt) return
+        handler.removeCallbacks(draftSaveRunnable)
+        draftSaveDueAtMs = if (handler.postAtTime(draftSaveRunnable, dueAt)) dueAt else 0L
+    }
+
+    private fun cancelScheduledDraftSave() {
+        draftHandler?.removeCallbacks(draftSaveRunnable)
+        draftSaveDueAtMs = 0L
+    }
+
+    /** Writes the running workout's draft now, e.g. when the app goes to the background. */
+    fun saveWorkoutDraftNow() {
+        val store = workoutDraftStore ?: return
+        cancelScheduledDraftSave()
+        captureWorkoutDraft()?.let { store.save(it) }
+    }
+
+    private fun clearWorkoutDraft() {
+        cancelScheduledDraftSave()
+        workoutDraftStore?.clear()
+    }
+
+    override fun onCleared() {
+        // The activity is gone for good (not a rotation): keep the running workout for the next launch.
+        saveWorkoutDraftNow()
+        cancelScheduledDraftSave()
+        super.onCleared()
+    }
+
+    /** The running workout as a draft; null when no workout is running. */
+    @androidx.annotation.VisibleForTesting
+    internal fun captureWorkoutDraft(nowMs: Long = System.currentTimeMillis()): WorkoutDraft? {
+        if (!isWorkoutActive) return null
+        val restEndsAtMs = if (restEndsAtElapsedMs > 0L && !isTimerPaused) {
+            nowMs + (restEndsAtElapsedMs - android.os.SystemClock.elapsedRealtime())
+        } else {
+            0L
+        }
+        val startedAtMs = activeStartedAtMs.takeIf { it > 0L } ?: (nowMs - workoutElapsedSeconds * 1000L)
+        return WorkoutDraft(
+            session = WorkoutSession(
+                id = "active_workout_draft",
+                title = activeWorkoutTitle,
+                startTimeEpochSeconds = startedAtMs / 1000L,
+                endTimeEpochSeconds = nowMs / 1000L,
+                notes = activeWorkoutNotes,
+                exercises = activeExercises.toList(),
+                heartRateSamples = activeHeartRateSamples.toList(),
+                routineId = activeRoutineId.orEmpty(),
+                events = activeEvents.toList()
+            ),
+            savedAtEpochMs = nowMs,
+            startedAtEpochMs = startedAtMs,
+            elapsedSeconds = workoutElapsedSeconds,
+            paused = isTimerPaused,
+            restRemainingSeconds = restRemainingState,
+            restEndsAtEpochMs = restEndsAtMs,
+            restTargetSeconds = restTimerTargetSeconds,
+            restStartedBySetId = restStartedBySetId,
+            undoneTicks = undoneTicks.map { (setId, tick) ->
+                DraftUndoneTick(setId, tick.completedAtEpochMs, tick.undoneAtEpochMs, tick.restEndsAtEpochMs)
+            },
+            exerciseIndex = activeExerciseIndex,
+            setIndex = activeSetIndex,
+            layerOpen = isWorkoutLayerOpen
+        )
+    }
+
+    /**
+     * Makes [draft] the running workout and opens it. Time away counts toward the workout unless it
+     * was paused; a rest that ran out meanwhile is logged as ended when it really ran out.
+     */
+    @androidx.annotation.VisibleForTesting
+    internal fun restoreWorkoutDraft(draft: WorkoutDraft, nowMs: Long = System.currentTimeMillis()) {
+        val session = draft.session
+        activeExercises.clear()
+        activeExercises.addAll(session.exercises)
+        activeWorkoutTitle = session.title
+        activeWorkoutNotes = session.notes
+        activeRoutineId = session.routineId.ifBlank { null }
+        activeStartedAtMs = draft.startedAtEpochMs
+        activeEvents.clear()
+        activeEvents.addAll(session.events)
+        undoneTicks.clear()
+        draft.undoneTicks.forEach {
+            undoneTicks[it.setId] = UndoneTick(it.completedAtEpochMs, it.undoneAtEpochMs, it.restEndsAtEpochMs)
+        }
+        activeHeartRateSamples.clear()
+        activeHeartRateSamples.addAll(session.heartRateSamples)
+        liveHeartRateBpm = 0
+        restTimerTargetSeconds = draft.restTargetSeconds
+        // A clock set back while the app was gone must not take time off the workout.
+        val awaySeconds = ((nowMs - draft.savedAtEpochMs) / 1000L).coerceAtLeast(0L)
+        workoutElapsedSeconds = draft.elapsedSeconds + if (draft.paused) 0L else awaySeconds
+        activeExerciseIndex = draft.exerciseIndex.coerceIn(0, (activeExercises.size - 1).coerceAtLeast(0))
+        activeSetIndex = draft.setIndex.coerceAtLeast(0)
+        isTimerPaused = draft.paused
+        isWorkoutActive = true
+        isWorkoutLayerOpen = draft.layerOpen
+        workoutBannerMessage = null
+        restStartedBySetId = draft.restStartedBySetId
+        val restLeftMs = draft.restEndsAtEpochMs - nowMs
+        when {
+            draft.paused -> restTimerRemainingSeconds = draft.restRemainingSeconds
+            // Never more rest than was left when saved, even if the clock was set back meanwhile.
+            draft.restEndsAtEpochMs > 0L && restLeftMs > 0L -> restTimerRemainingSeconds =
+                ((restLeftMs + 999L) / 1000L).coerceAtMost(draft.restRemainingSeconds.coerceAtLeast(1).toLong()).toInt()
+            draft.restEndsAtEpochMs > 0L -> {
+                logEvent(WorkoutEventType.REST_ENDED, draft.restEndsAtEpochMs)
+                restStartedBySetId = null
+                restTimerRemainingSeconds = 0
+            }
+            else -> restTimerRemainingSeconds = 0
+        }
+    }
 
     /**
      * Ends a rest that ran out while the 1-second ticker wasn't running (app in the background),
@@ -786,6 +937,7 @@ class LiftTrackerViewModel : ViewModel() {
         val storage = SQLiteWorkoutStorage(appCtx)
         workoutStorage = storage
         loadSettingsFromPrefs(sp)
+        attachWorkoutDraftStore(WorkoutDraftStore(File(appCtx.filesDir, WorkoutDraftStore.FILE_NAME)))
         runCatching { ai.attach(AiStore(appCtx)) }
         runCatching { refreshRemoteBackupState() }
         loadExercisesDatasetAsync(appCtx)
@@ -818,6 +970,10 @@ class LiftTrackerViewModel : ViewModel() {
 
         /** Re-ticking a set within this long of unticking it keeps the set's original time. */
         const val MISPRESS_WINDOW_MS = 120_000L
+
+        /** A change to the running workout is written to its draft this long after it happens. */
+        const val DRAFT_SAVE_DELAY_MS = 1_000L
+        const val DRAFT_HEART_RATE_SAVE_DELAY_MS = 30_000L
     }
 
     private fun timestampLabel(): String = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
@@ -882,10 +1038,12 @@ class LiftTrackerViewModel : ViewModel() {
         }
     }
 
-    private fun persistWorkoutSessionToDb(session: WorkoutSession) {
-        val storage = workoutStorage ?: return
+    /** Saves [session] to the workout database, then runs [afterSaved] on the main thread if that worked. */
+    private fun persistWorkoutSessionToDb(session: WorkoutSession, afterSaved: (() -> Unit)? = null) {
+        val storage = workoutStorage ?: run { afterSaved?.invoke(); return }
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { storage.saveWorkoutSessions(listOf(session)) }
+            val saved = runCatching { storage.saveWorkoutSessions(listOf(session)) }.isSuccess
+            if (saved && afterSaved != null) withContext(Dispatchers.Main) { afterSaved() }
         }
     }
 
@@ -1036,6 +1194,7 @@ class LiftTrackerViewModel : ViewModel() {
         }
         if (routinesChanged) onRoutinesChanged()
         activeExercises.forEachIndexed { i, e -> if (e.exerciseId == exerciseId) activeExercises[i] = e.copy(exerciseTitle = title) }
+        markWorkoutDraftChanged()
     }
 
     /** Removes a custom exercise from the library. Logged workouts and routines keep their entries of it. */
@@ -1407,6 +1566,8 @@ class LiftTrackerViewModel : ViewModel() {
         routineEditorInitialSnapshot = null
         workoutElapsedSeconds = 0L
         restTimerRemainingSeconds = 0
+        clearWorkoutEvents()
+        clearWorkoutDraft()
         saveSettingsToPrefs()
         publishWearState()
         settingsStatusMessage = "Reset workouts, routines, and preferences to defaults."
@@ -1920,10 +2081,12 @@ class LiftTrackerViewModel : ViewModel() {
     fun openActiveWorkoutLayer() {
         isWorkoutActive = true
         isWorkoutLayerOpen = true
+        markWorkoutDraftChanged()
     }
 
     fun minimizeWorkoutLayer() {
         isWorkoutLayerOpen = false
+        markWorkoutDraftChanged()
     }
 
     fun discardActiveWorkout() {
@@ -1938,6 +2101,7 @@ class LiftTrackerViewModel : ViewModel() {
         clearWorkoutEvents()
         activeHeartRateSamples.clear()
         liveHeartRateBpm = 0
+        clearWorkoutDraft()
         publishWearState()
         sendWearMessage(WearProtocol.MSG_WORKOUT_FINISHED, "discarded")
     }
@@ -2141,6 +2305,7 @@ class LiftTrackerViewModel : ViewModel() {
         val updatedSets = ex.sets.toMutableList()
         updatedSets[setIndex] = currentSet.copy(rpe = newRpe?.coerceIn(1.0, 10.0))
         activeExercises[exerciseIndex] = ex.copy(sets = updatedSets)
+        markWorkoutDraftChanged()
     }
 
     fun cycleSetType(exerciseIndex: Int, setIndex: Int) {
@@ -2304,6 +2469,7 @@ class LiftTrackerViewModel : ViewModel() {
     fun setActiveExerciseRest(exerciseIndex: Int, seconds: Int) {
         val ex = activeExercises.getOrNull(exerciseIndex) ?: return
         activeExercises[exerciseIndex] = ex.copy(restTimerSeconds = seconds.coerceIn(0, 3600))
+        markWorkoutDraftChanged()
     }
 
     fun setActiveExerciseMeasure(exerciseIndex: Int, measure: ExerciseMeasure) {
@@ -2343,7 +2509,7 @@ class LiftTrackerViewModel : ViewModel() {
     fun finishActiveWorkout() {
         settleExpiredRest()
         val wasActive = isWorkoutActive
-        var finishedSessionId: String? = null
+        var finishedSession: WorkoutSession? = null
         if (activeExercises.isNotEmpty()) {
             // Rounded up, so a set or heart rate sample from the last fraction of a second still falls inside.
             val nowSec = (System.currentTimeMillis() + 999L) / 1000L
@@ -2367,8 +2533,7 @@ class LiftTrackerViewModel : ViewModel() {
                 events = activeEvents.toList()
             )
             workoutHistory.add(0, completedSession)
-            persistWorkoutSessionToDb(completedSession)
-            finishedSessionId = completedSession.id
+            finishedSession = completedSession
         }
 
         isWorkoutActive = false
@@ -2381,13 +2546,21 @@ class LiftTrackerViewModel : ViewModel() {
         clearWorkoutEvents()
         activeHeartRateSamples.clear()
         liveHeartRateBpm = 0
+        cancelScheduledDraftSave()
+        if (finishedSession == null) {
+            clearWorkoutDraft()
+        } else {
+            // The draft goes only once the workout is in the database: a kill in between must not lose it.
+            // A workout started meanwhile has its own draft in the same file, so it stays.
+            persistWorkoutSessionToDb(finishedSession) { if (!isWorkoutActive) workoutDraftStore?.clear() }
+        }
         selectedTab = MainTab.WORKOUT
 
         if (wasActive) {
             publishWearState()
             sendWearMessage(WearProtocol.MSG_WORKOUT_FINISHED, "finished")
         }
-        finishedSessionId?.let { id ->
+        finishedSession?.id?.let { id ->
             if (autoSyncWorkoutsToHealthConnect && canWriteWorkoutsToHealthConnect) {
                 syncWorkoutToHealthConnect(id)
             }
@@ -2868,6 +3041,7 @@ class LiftTrackerViewModel : ViewModel() {
 
     /** Pushes the workout's current state to the ongoing notification and to the watch. */
     private fun publishWearState() {
+        markWorkoutDraftChanged()
         val state = buildWearWorkoutState()
         appContext?.let { ctx -> runCatching { WorkoutSessionNotification.update(ctx, state) } }
         val connector = wearConnector ?: return
@@ -2928,6 +3102,7 @@ class LiftTrackerViewModel : ViewModel() {
                 samples.lastOrNull()?.let { liveHeartRateBpm = it.bpm }
                 if (isWorkoutActive) {
                     samples.forEach { activeHeartRateSamples.add(HeartRateSamplePoint(it.epochMs, it.bpm.toDouble())) }
+                    markWorkoutDraftChanged(DRAFT_HEART_RATE_SAVE_DELAY_MS)
                 }
             }
             WearProtocol.MSG_EDIT_SET -> {

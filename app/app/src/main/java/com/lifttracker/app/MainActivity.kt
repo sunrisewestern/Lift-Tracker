@@ -32,6 +32,12 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStop() {
+        super.onStop()
+        // In the background Android may kill the app to free memory; keep the running workout.
+        viewModel.saveWorkoutDraftNow()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
