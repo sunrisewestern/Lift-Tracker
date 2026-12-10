@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.fittribe.musclemap.BodyGender
@@ -38,7 +39,9 @@ import com.lifttracker.app.domain.ExerciseMatching
 import com.lifttracker.app.domain.ExerciseMeasure
 import com.lifttracker.app.domain.HealthConnectExportLog
 import com.lifttracker.app.domain.HealthConnectPermissionItem
+import com.lifttracker.app.domain.HeartRateMerge
 import com.lifttracker.app.domain.HeartRateSamplePoint
+import com.lifttracker.app.domain.HeartRateSampleSource
 import com.lifttracker.app.domain.MuscleGroup
 import com.lifttracker.app.domain.RepType
 import com.lifttracker.app.domain.PlateCalculator
@@ -75,6 +78,9 @@ import com.lifttracker.app.backup.WebDavConfig
 import com.lifttracker.app.backup.BackupManager
 import com.lifttracker.app.backup.WrongPasswordException
 import com.lifttracker.app.notify.RestTimerAlerts
+import com.lifttracker.app.polar.PolarH10
+import com.lifttracker.app.polar.StrapReading
+import com.lifttracker.app.polar.StrapUse
 import com.lifttracker.app.shortcuts.RoutineShortcuts
 import com.lifttracker.app.notify.WorkoutSessionNotification
 import com.lifttracker.app.storage.DraftUndoneTick
@@ -93,6 +99,8 @@ import com.lifttracker.shared.WearSetEdit
 import com.lifttracker.shared.WearWorkoutState
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -137,6 +145,7 @@ enum class SettingsSection(val title: String) {
     EXERCISES("Exercise Library"),
     HEALTH_CONNECT("Health Connect"),
     WATCH("Wear OS Watch"),
+    CHEST_STRAP("Polar H10 Chest Strap"),
     AI("AI Coach"),
     BACKUP("Backup & Restore"),
     DATA("Data, Export & Storage")
@@ -393,6 +402,8 @@ class LiftTrackerViewModel : ViewModel() {
         // The activity is gone for good (not a rotation): keep the running workout for the next launch.
         saveWorkoutDraftNow()
         cancelScheduledDraftSave()
+        // Nothing takes in the strap's readings any more; the next launch restores the workout and resumes it.
+        polarH10?.stop(StrapUse.WORKOUT)
         super.onCleared()
     }
 
@@ -456,7 +467,7 @@ class LiftTrackerViewModel : ViewModel() {
         }
         activeHeartRateSamples.clear()
         activeHeartRateSamples.addAll(session.heartRateSamples)
-        liveHeartRateBpm = 0
+        clearLiveHeartRate()
         restTimerTargetSeconds = draft.restTargetSeconds
         // A clock set back while the app was gone must not take time off the workout.
         val awaySeconds = ((nowMs - draft.savedAtEpochMs) / 1000L).coerceAtLeast(0L)
@@ -638,9 +649,17 @@ class LiftTrackerViewModel : ViewModel() {
             weightIncrementLbs / WeightUnit.LBS.factorFromKg
         }
 
-    /** Latest heart rate streamed from the watch; 0 when none is being received. */
+    /** Latest heart rate streamed from the chest strap or the watch; 0 when none is being received. */
     var liveHeartRateBpm by mutableIntStateOf(0)
+    /** [liveHeartRateBpm] comes from the Polar H10 chest strap rather than the watch. */
+    var liveHeartRateFromStrap by mutableStateOf(false)
+    /** When the last chest-strap reading arrived; while recent, the watch's readings aren't shown live. */
+    private var lastStrapReadingMs = 0L
+    /** Watch and chest-strap samples as they arrived; merged when the workout is saved. */
     private val activeHeartRateSamples = mutableListOf<HeartRateSamplePoint>()
+
+    /** The Polar H10 chest strap; null until a context is attached (and in tests). */
+    internal var polarH10: PolarH10? = null
     var activeExerciseIndex by mutableIntStateOf(0)
     var activeSetIndex by mutableIntStateOf(0)
 
@@ -954,6 +973,46 @@ class LiftTrackerViewModel : ViewModel() {
         publishWearState()
         publishWearRoutines()
         publishRoutineShortcuts()
+        attachPolarH10(PolarH10.get(appCtx))
+    }
+
+    /** Streams the chest strap while a workout runs, and takes in its readings. */
+    private fun attachPolarH10(strap: PolarH10) {
+        polarH10 = strap
+        viewModelScope.launch { strap.readings.collect { onStrapReading(it) } }
+        viewModelScope.launch {
+            // The strap stopped giving readings (taken off, lost contact): don't keep showing its last one.
+            strap.state.map { it.liveBpm }.distinctUntilChanged().collect { bpm ->
+                // Let the watch's next reading show at once instead of after the strap's cover time.
+                if (bpm == null && liveHeartRateFromStrap) clearLiveHeartRate()
+            }
+        }
+        viewModelScope.launch {
+            snapshotFlow { isWorkoutActive }.distinctUntilChanged().collect { active ->
+                if (active) strap.start(StrapUse.WORKOUT) else strap.stop(StrapUse.WORKOUT)
+            }
+        }
+    }
+
+    /** No live reading: the next one from either device shows at once. */
+    private fun clearLiveHeartRate() {
+        liveHeartRateBpm = 0
+        liveHeartRateFromStrap = false
+        lastStrapReadingMs = 0L
+    }
+
+    /** A reading from the chest strap: shown live, and kept for the workout's sets, zones and calories. */
+    @androidx.annotation.VisibleForTesting
+    internal fun onStrapReading(reading: StrapReading) {
+        lastStrapReadingMs = reading.epochMs
+        liveHeartRateBpm = reading.bpm
+        liveHeartRateFromStrap = true
+        if (isWorkoutActive) {
+            activeHeartRateSamples.add(
+                HeartRateSamplePoint(reading.epochMs, reading.bpm.toDouble(), HeartRateSampleSource.POLAR_H10)
+            )
+            markWorkoutDraftChanged(DRAFT_HEART_RATE_SAVE_DELAY_MS)
+        }
     }
 
     private fun updateWorkoutSession(sessionId: String, transform: (WorkoutSession) -> WorkoutSession): WorkoutSession? {
@@ -2061,7 +2120,7 @@ class LiftTrackerViewModel : ViewModel() {
         clearWorkoutEvents()
         activeStartedAtMs = System.currentTimeMillis()
         activeHeartRateSamples.clear()
-        liveHeartRateBpm = 0
+        clearLiveHeartRate()
         publishWearState()
         sendWearMessage(WearProtocol.MSG_WORKOUT_STARTED, activeWorkoutTitle)
         // Bring the watch app forward so it can start heart rate tracking.
@@ -2100,7 +2159,7 @@ class LiftTrackerViewModel : ViewModel() {
         activeRoutineId = null
         clearWorkoutEvents()
         activeHeartRateSamples.clear()
-        liveHeartRateBpm = 0
+        clearLiveHeartRate()
         clearWorkoutDraft()
         publishWearState()
         sendWearMessage(WearProtocol.MSG_WORKOUT_FINISHED, "discarded")
@@ -2516,8 +2575,10 @@ class LiftTrackerViewModel : ViewModel() {
             val startSec = nowSec - workoutElapsedSeconds.coerceAtLeast(60L)
             // Pausing moves startSec later than the real start; heart rate from before it still belongs to the sets.
             val samplesFromMs = if (activeStartedAtMs > 0L) minOf(startSec * 1000L, activeStartedAtMs) else startSec * 1000L
-            val samples = activeHeartRateSamples
-                .filter { it.heartRateTimestampMs in samplesFromMs..(nowSec * 1000L) }
+            // The chest strap's samples win over the watch's where both were recording; the watch's
+            // are kept aside to compare the two.
+            val recorded = activeHeartRateSamples.filter { it.heartRateTimestampMs in samplesFromMs..(nowSec * 1000L) }
+            val samples = HeartRateMerge.merge(recorded)
             val completedSession = WorkoutSession(
                 id = "wk_${System.currentTimeMillis()}",
                 title = activeWorkoutTitle.ifBlank { "Strength Session" },
@@ -2530,7 +2591,8 @@ class LiftTrackerViewModel : ViewModel() {
                 syncedToHealthConnect = false,
                 heartRateSamples = samples,
                 routineId = activeRoutineId.orEmpty(),
-                events = activeEvents.toList()
+                events = activeEvents.toList(),
+                watchComparisonSamples = HeartRateMerge.replacedWatchSamples(recorded)
             )
             workoutHistory.add(0, completedSession)
             finishedSession = completedSession
@@ -2545,7 +2607,7 @@ class LiftTrackerViewModel : ViewModel() {
         activeRoutineId = null
         clearWorkoutEvents()
         activeHeartRateSamples.clear()
-        liveHeartRateBpm = 0
+        clearLiveHeartRate()
         cancelScheduledDraftSave()
         if (finishedSession == null) {
             clearWorkoutDraft()
@@ -3099,7 +3161,12 @@ class LiftTrackerViewModel : ViewModel() {
             WearProtocol.MSG_DISCARD_WORKOUT -> if (isWorkoutActive) discardActiveWorkout()
             WearProtocol.MSG_HEART_RATE -> {
                 val samples = WearHeartRateSample.listFromJson(message.data)
-                samples.lastOrNull()?.let { liveHeartRateBpm = it.bpm }
+                // While the chest strap is giving readings, it is the one shown.
+                val strapLive = System.currentTimeMillis() - lastStrapReadingMs <= HeartRateMerge.STRAP_COVER_MS
+                samples.lastOrNull()?.takeIf { !strapLive }?.let {
+                    liveHeartRateBpm = it.bpm
+                    liveHeartRateFromStrap = false
+                }
                 if (isWorkoutActive) {
                     samples.forEach { activeHeartRateSamples.add(HeartRateSamplePoint(it.epochMs, it.bpm.toDouble())) }
                     markWorkoutDraftChanged(DRAFT_HEART_RATE_SAVE_DELAY_MS)

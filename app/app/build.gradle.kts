@@ -91,6 +91,8 @@ dependencies {
     implementation("androidx.documentfile:documentfile:1.0.1")
     // Drag-to-reorder in lazy lists (same library and approach as PodListener)
     implementation("sh.calvin.reorderable:reorderable:2.4.3")
+    // Live heart rate from a Polar H10 chest strap (same SDK version as Run Analyzer)
+    implementation("com.github.polarofficial:polar-ble-sdk:9.0.0")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.7.0")

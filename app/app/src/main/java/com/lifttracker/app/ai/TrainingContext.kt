@@ -1,6 +1,7 @@
 package com.lifttracker.app.ai
 
 import com.lifttracker.app.domain.ExerciseDefinition
+import com.lifttracker.app.domain.HeartRateMerge
 import com.lifttracker.app.domain.MuscleGroup
 import com.lifttracker.app.domain.RepType
 import com.lifttracker.app.domain.RoutineTemplate
@@ -78,6 +79,7 @@ object TrainingContext {
             appendLine("Duration: ${WorkoutMechanics.formatDuration(session.durationSeconds)}")
             appendLine("Working volume: ${WorkoutMechanics.formatWeight(session.totalVolumeKg, unit)}")
             if (session.averageHeartRateBpm > 0) appendLine("Average heart rate: ${session.averageHeartRateBpm} bpm")
+            HeartRateMerge.describeSource(session.heartRateSamples)?.let { appendLine("Heart rate source: $it") }
             val analysis = SessionAnalyzer.analyze(session)
             analysis.heartRate?.let { hr ->
                 appendLine("Heart rate range: ${hr.minBpm}–${hr.maxBpm} bpm")

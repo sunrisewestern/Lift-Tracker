@@ -398,7 +398,12 @@ data class WorkoutSession(
     /** The routine the workout was started from; blank for an empty workout or one logged before this was recorded. */
     val routineId: String = "",
     /** Set ticks, unticks and rest ends in the order they happened, for matching heart rate to sets. */
-    val events: List<WorkoutEvent> = emptyList()
+    val events: List<WorkoutEvent> = emptyList(),
+    /**
+     * Watch samples the chest strap's replaced in [heartRateSamples] (see [HeartRateMerge]); kept only
+     * to compare the two devices, never used for the workout's numbers.
+     */
+    val watchComparisonSamples: List<HeartRateSamplePoint> = emptyList()
 ) {
     val durationSeconds: Long
         get() = (endTimeEpochSeconds - startTimeEpochSeconds).coerceAtLeast(0L)
@@ -490,8 +495,19 @@ data class BodyMeasurementRecord(
 
 data class HeartRateSamplePoint(
     val heartRateTimestampMs: Long,
-    val heartRate: Double
+    val heartRate: Double,
+    val source: HeartRateSampleSource = HeartRateSampleSource.WATCH
 )
+
+/** Where a heart-rate sample came from. Samples saved before this was recorded came from the watch. */
+enum class HeartRateSampleSource(val code: String) {
+    WATCH("watch"),
+    POLAR_H10("polar_h10");
+
+    companion object {
+        fun fromCode(code: String?): HeartRateSampleSource = entries.firstOrNull { it.code == code } ?: WATCH
+    }
+}
 
 data class HealthConnectExportLog(
     val id: String,

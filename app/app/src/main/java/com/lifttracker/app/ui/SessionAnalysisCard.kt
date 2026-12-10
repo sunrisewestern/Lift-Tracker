@@ -20,9 +20,14 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -38,6 +43,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lifttracker.app.domain.HeartRateComparison
+import com.lifttracker.app.domain.HeartRateMerge
 import com.lifttracker.app.domain.HeartRateSummary
 import com.lifttracker.app.domain.MaxHeartRateSource
 import com.lifttracker.app.domain.SessionAnalysis
@@ -60,6 +67,8 @@ private val AccentBlue: Color @Composable get() = MaterialTheme.colorScheme.prim
 private val AccentCyan: Color @Composable get() = MaterialTheme.colorScheme.secondary
 private val AccentGreen = Color(0xFF27AE60)
 private val AccentRed = Color(0xFFEB5757)
+/** The watch's line when comparing it with the chest strap. */
+private val WatchLineColor = Color(0xFF2F9BEA)
 private val TextPrimary: Color @Composable get() = MaterialTheme.colorScheme.onSurface
 private val TextSecondary: Color @Composable get() = MaterialTheme.colorScheme.onSurfaceVariant
 
@@ -222,7 +231,37 @@ private fun HeartRateSection(heartRate: HeartRateSummary, analysis: SessionAnaly
                 modifier = Modifier.testTag("session_analysis_hr_calories")
             )
         }
-        HeartRateChart(heartRate, analysis, session)
+        HeartRateMerge.describeSource(session.heartRateSamples)?.let { source ->
+            Text(
+                text = "Heart rate from the $source",
+                color = TextSecondary,
+                fontSize = 11.sp,
+                modifier = Modifier.testTag("session_analysis_hr_source")
+            )
+        }
+        val comparison = remember(session) { HeartRateMerge.compare(session) }
+        var comparing by rememberSaveable(session.id) { mutableStateOf(false) }
+        if (comparison != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Compare with watch",
+                    color = TextPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = comparing,
+                    onCheckedChange = { comparing = it },
+                    modifier = Modifier.testTag("session_analysis_hr_compare_toggle")
+                )
+            }
+        }
+        HeartRateChart(heartRate, analysis, session, comparison?.takeIf { comparing })
+        if (comparison != null && comparing) HeartRateComparisonStats(comparison)
         ZoneBreakdown(heartRate)
         if (heartRate.referenceSource == MaxHeartRateSource.HIGHEST_RECORDED) {
             Text(
@@ -243,8 +282,15 @@ private fun HeartRateSection(heartRate: HeartRateSummary, analysis: SessionAnaly
 }
 
 @Composable
-private fun HeartRateChart(heartRate: HeartRateSummary, analysis: SessionAnalysis, session: WorkoutSession) {
-    val points = heartRate.points
+private fun HeartRateChart(
+    heartRate: HeartRateSummary,
+    analysis: SessionAnalysis,
+    session: WorkoutSession,
+    /** When set, the strap and the watch are drawn as two lines instead of the merged one. */
+    comparison: HeartRateComparison? = null
+) {
+    val points = comparison?.strapPoints ?: heartRate.points
+    val watchPoints = comparison?.watchPoints.orEmpty()
     val durationSec = analysis.durationSeconds.coerceAtLeast(1L)
     val startMs = session.startTimeEpochSeconds * 1000L
     val setMarks = remember(session) {
@@ -262,10 +308,18 @@ private fun HeartRateChart(heartRate: HeartRateSummary, analysis: SessionAnalysi
     val lineColor = AccentRed
     val gridColor = CardOutline
     val markColor = AccentCyan.copy(alpha = 0.55f)
-    val minBpm = (heartRate.minBpm - 5).coerceAtLeast(30)
-    val maxBpm = heartRate.maxBpm + 5
+    val watchColor = WatchLineColor
+    val allBpm = (points + watchPoints).map { it.second }
+    val minBpm = ((allBpm.minOrNull() ?: heartRate.minBpm).coerceAtMost(heartRate.minBpm) - 5).coerceAtLeast(30)
+    val maxBpm = (allBpm.maxOrNull() ?: heartRate.maxBpm).coerceAtLeast(heartRate.maxBpm) + 5
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text("$maxBpm bpm", color = TextSecondary, fontSize = 10.sp)
+        if (comparison != null) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.testTag("session_analysis_hr_compare_legend")) {
+                Text("━ Strap", color = lineColor, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                Text("━ Watch", color = watchColor, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+            }
+        }
         if (setMarks.isNotEmpty()) {
             Text(if (setSpans.isNotEmpty()) "░ set  ┃ tick" else "┃ set done", color = markColor, fontSize = 10.sp)
         }
@@ -300,20 +354,62 @@ private fun HeartRateChart(heartRate: HeartRateSummary, analysis: SessionAnalysi
             val x = xAt(sec)
             drawLine(markColor, Offset(x, 0f), Offset(x, size.height), strokeWidth = 1.dp.toPx())
         }
-        if (points.size == 1) {
-            drawCircle(lineColor, radius = 3.dp.toPx(), center = Offset(xAt(points[0].first), yAt(points[0].second)))
-        } else {
-            val path = Path()
-            points.forEachIndexed { i, (sec, bpm) ->
-                if (i == 0) path.moveTo(xAt(sec), yAt(bpm)) else path.lineTo(xAt(sec), yAt(bpm))
+        /** Draws [series]; a pause longer than [maxGapSec] between readings is left as a gap, not bridged. */
+        fun drawLineOf(series: List<Pair<Long, Int>>, color: Color, widthDp: Float, maxGapSec: Long) {
+            if (series.isEmpty()) return
+            if (series.size == 1) {
+                drawCircle(color, radius = 3.dp.toPx(), center = Offset(xAt(series[0].first), yAt(series[0].second)))
+                return
             }
-            drawPath(path, lineColor, style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round))
+            val path = Path()
+            series.forEachIndexed { i, (sec, bpm) ->
+                val newRun = i == 0 || sec - series[i - 1].first > maxGapSec
+                if (newRun) path.moveTo(xAt(sec), yAt(bpm)) else path.lineTo(xAt(sec), yAt(bpm))
+            }
+            drawPath(path, color, style = Stroke(width = widthDp.dp.toPx(), cap = StrokeCap.Round))
+        }
+        if (comparison != null) {
+            // The watch underneath and thinner, so the strap's line stays readable where they agree.
+            // Each device's dropouts show as gaps: the strap sends every second, the watch less often.
+            drawLineOf(watchPoints, watchColor, 1.5f, maxGapSec = 60L)
+            drawLineOf(points, lineColor, 2f, maxGapSec = 15L)
+        } else {
+            drawLineOf(points, lineColor, 2f, maxGapSec = Long.MAX_VALUE)
         }
     }
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text("0:00", color = TextSecondary, fontSize = 10.sp)
         Text("$minBpm bpm", color = TextSecondary, fontSize = 10.sp)
         Text(WorkoutMechanics.formatDuration(analysis.durationSeconds), color = TextSecondary, fontSize = 10.sp)
+    }
+}
+
+/** Strap against watch at the same moments: averages, peaks and how far apart they read. */
+@Composable
+private fun HeartRateComparisonStats(comparison: HeartRateComparison) {
+    Column(
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier.testTag("session_analysis_hr_compare_stats")
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StatTile("STRAP AVG", "${comparison.strapAverageBpm}", Modifier.weight(1f), AccentRed)
+            StatTile("WATCH AVG", "${comparison.watchAverageBpm}", Modifier.weight(1f), WatchLineColor)
+            StatTile("STRAP PEAK", "${comparison.strapPeakBpm}", Modifier.weight(1f), AccentRed)
+            StatTile("WATCH PEAK", "${comparison.watchPeakBpm}", Modifier.weight(1f), WatchLineColor)
+        }
+        val bias = comparison.meanDifferenceBpm
+        val direction = when {
+            bias > 0 -> "the watch read $bias bpm higher on average"
+            bias < 0 -> "the watch read ${-bias} bpm lower on average"
+            else -> "on average the watch matched the strap"
+        }
+        Text(
+            text = "Over ${comparison.pairedSamples} readings taken at the same time, $direction, " +
+                "${comparison.meanAbsoluteDifferenceBpm} bpm apart either way. The workout's figures use the strap.",
+            color = TextSecondary,
+            fontSize = 11.sp,
+            modifier = Modifier.testTag("session_analysis_hr_compare_summary")
+        )
     }
 }
 

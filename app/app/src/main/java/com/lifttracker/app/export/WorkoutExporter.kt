@@ -1,5 +1,6 @@
 package com.lifttracker.app.export
 
+import com.lifttracker.app.domain.HeartRateSamplePoint
 import com.lifttracker.app.domain.RoutineTemplate
 import com.lifttracker.app.domain.WorkoutMechanics
 import com.lifttracker.app.domain.WorkoutSession
@@ -90,15 +91,18 @@ object WorkoutExporter {
                 }
             )
         }
-        val heartRate = JSONArray()
-        session.heartRateSamples.forEach { sample ->
-            heartRate.put(
-                JSONObject().apply {
-                    put("time", Instant.ofEpochMilli(sample.heartRateTimestampMs).toString())
-                    put("bpm", sample.heartRate.toInt())
-                }
-            )
+        fun samplesJson(samples: List<HeartRateSamplePoint>) = JSONArray().apply {
+            samples.forEach { sample ->
+                put(
+                    JSONObject().apply {
+                        put("time", Instant.ofEpochMilli(sample.heartRateTimestampMs).toString())
+                        put("bpm", sample.heartRate.toInt())
+                        put("source", sample.source.code)
+                    }
+                )
+            }
         }
+        val heartRate = samplesJson(session.heartRateSamples)
         return JSONObject().apply {
             put("id", session.id)
             put("title", session.title)
@@ -117,6 +121,10 @@ object WorkoutExporter {
             if (session.routineId.isNotBlank()) put("routineId", session.routineId)
             put("exercises", exercises)
             put("heartRateSamples", heartRate)
+            // Watch readings the chest strap's replaced, for comparing the two devices.
+            if (session.watchComparisonSamples.isNotEmpty()) {
+                put("watchComparisonSamples", samplesJson(session.watchComparisonSamples))
+            }
             if (session.events.isNotEmpty()) {
                 put("events", JSONArray().apply {
                     session.events.forEach { event ->

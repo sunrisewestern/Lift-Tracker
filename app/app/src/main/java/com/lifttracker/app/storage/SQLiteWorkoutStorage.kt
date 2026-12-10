@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import com.lifttracker.app.domain.ExerciseMeasure
 import com.lifttracker.app.domain.HeartRateSamplePoint
+import com.lifttracker.app.domain.HeartRateSampleSource
 import com.lifttracker.app.domain.RepType
 import com.lifttracker.app.domain.SetType
 import com.lifttracker.app.domain.WorkoutEvent
@@ -192,11 +193,10 @@ class SQLiteWorkoutStorage(private val context: Context) {
                     put("events", eventArray)
                 }
                 if (session.heartRateSamples.isNotEmpty()) {
-                    val hrArray = JSONArray()
-                    for (sample in session.heartRateSamples) {
-                        hrArray.put(JSONArray().put(sample.heartRateTimestampMs).put(sample.heartRate))
-                    }
-                    put("heartRateSamples", hrArray)
+                    put("heartRateSamples", heartRateSamplesToJson(session.heartRateSamples))
+                }
+                if (session.watchComparisonSamples.isNotEmpty()) {
+                    put("watchComparisonSamples", heartRateSamplesToJson(session.watchComparisonSamples))
                 }
                 put("exercises", exercisesArray)
             }
@@ -213,6 +213,30 @@ class SQLiteWorkoutStorage(private val context: Context) {
 
         fun deserializeWorkoutSession(row: StoredWorkoutRow): WorkoutSession? =
             runCatching { JSONObject(row.json) }.getOrNull()?.let { workoutSessionFromJson(it, row.id, row.endTime) }
+
+        /** [timestamp ms, bpm] pairs; samples from a source other than the watch add its code. */
+        private fun heartRateSamplesToJson(samples: List<HeartRateSamplePoint>): JSONArray {
+            val array = JSONArray()
+            for (sample in samples) {
+                val point = JSONArray().put(sample.heartRateTimestampMs).put(sample.heartRate)
+                // Watch samples stay two-element, as before.
+                if (sample.source != HeartRateSampleSource.WATCH) point.put(sample.source.code)
+                array.put(point)
+            }
+            return array
+        }
+
+        private fun heartRateSamplesFromJson(array: JSONArray?): List<HeartRateSamplePoint> {
+            if (array == null) return emptyList()
+            return (0 until array.length()).mapNotNull { i ->
+                val pair = array.optJSONArray(i) ?: return@mapNotNull null
+                HeartRateSamplePoint(
+                    pair.optLong(0),
+                    pair.optDouble(1, 0.0),
+                    HeartRateSampleSource.fromCode(pair.optString(2, ""))
+                )
+            }
+        }
 
         /** Reads [workoutSessionToJson]'s output; [fallbackId] and [fallbackEndTime] fill in what's missing. */
         fun workoutSessionFromJson(root: JSONObject, fallbackId: String, fallbackEndTime: Long): WorkoutSession? {
@@ -257,11 +281,7 @@ class SQLiteWorkoutStorage(private val context: Context) {
                         )
                     )
                 }
-                val hrArray = root.optJSONArray("heartRateSamples") ?: JSONArray()
-                val heartRateSamples = (0 until hrArray.length()).mapNotNull { i ->
-                    val pair = hrArray.optJSONArray(i) ?: return@mapNotNull null
-                    HeartRateSamplePoint(pair.optLong(0), pair.optDouble(1, 0.0))
-                }
+                val heartRateSamples = heartRateSamplesFromJson(root.optJSONArray("heartRateSamples"))
                 WorkoutSession(
                     id = root.optString("id", fallbackId),
                     title = root.optString("title", "Workout Session"),
@@ -275,7 +295,8 @@ class SQLiteWorkoutStorage(private val context: Context) {
                     archived = root.optBoolean("archived", false),
                     heartRateSamples = heartRateSamples,
                     routineId = root.optString("routineId", ""),
-                    events = parseEvents(root.optJSONArray("events"))
+                    events = parseEvents(root.optJSONArray("events")),
+                    watchComparisonSamples = heartRateSamplesFromJson(root.optJSONArray("watchComparisonSamples"))
                 )
             }.getOrNull()
         }

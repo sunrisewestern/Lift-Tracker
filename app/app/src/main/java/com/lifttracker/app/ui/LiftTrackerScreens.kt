@@ -112,6 +112,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -214,7 +215,9 @@ import com.lifttracker.app.export.ExportProvider
 import com.lifttracker.app.export.WorkoutExporter
 import com.lifttracker.app.notify.RestTimerAlerts
 import com.lifttracker.app.notify.WorkoutSessionNotification
+import com.lifttracker.app.polar.StrapUse
 import com.lifttracker.app.ui.theme.GarminBlue
+import com.lifttracker.app.ui.theme.PulseCoral
 import com.lifttracker.app.ui.theme.LiftTrackerTheme
 import com.lifttracker.app.ui.theme.SamsungGreen
 import com.lifttracker.app.ui.theme.ThemeConfig
@@ -868,14 +871,25 @@ fun LiftTrackerRoot(viewModel: LiftTrackerViewModel) {
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.refreshHealthConnectState()
-                viewModel.refreshWatchStatus()
-                viewModel.notificationStateVersion++
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    viewModel.refreshHealthConnectState()
+                    viewModel.refreshWatchStatus()
+                    viewModel.notificationStateVersion++
+                    // Bluetooth may have been allowed in Android's settings meanwhile.
+                    viewModel.polarH10?.refreshPermission()
+                }
+                // The chest strap connects while the app is on screen, so the header can say it's ready.
+                Lifecycle.Event.ON_START -> viewModel.polarH10?.start(StrapUse.APP_OPEN)
+                Lifecycle.Event.ON_STOP -> viewModel.polarH10?.stop(StrapUse.APP_OPEN)
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.polarH10?.stop(StrapUse.APP_OPEN)
+        }
     }
 
     val isLayerAboveTabs = viewModel.isExerciseDetailLayerOpen ||
@@ -1232,7 +1246,8 @@ private fun TopHeaderBar(viewModel: LiftTrackerViewModel) {
                         style = MaterialTheme.typography.labelSmall,
                         color = AccentBlue,
                         fontWeight = FontWeight.Medium,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -1261,6 +1276,15 @@ private fun TopHeaderBar(viewModel: LiftTrackerViewModel) {
                             color = AccentRed,
                             fontWeight = FontWeight.Bold
                         )
+                        if (viewModel.liveHeartRateBpm > 0 && viewModel.liveHeartRateFromStrap) {
+                            AppIcons.ChestStrap(
+                                tint = TextSecondary,
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .testTag("live_hr_strap")
+                                    .semantics { contentDescription = "From the chest strap" }
+                            )
+                        }
                     }
                 }
 
@@ -1276,6 +1300,16 @@ private fun TopHeaderBar(viewModel: LiftTrackerViewModel) {
                             AppIcons.Tune(modifier = Modifier.size(18.dp), tint = TextPrimary)
                         }
                     }
+                }
+
+                // Next to the watch's: shown only while the chest strap is connecting or connected.
+                viewModel.polarH10?.let { strap ->
+                    val strapState by strap.state.collectAsState()
+                    StrapStatusChip(
+                        state = strapState,
+                        workoutActive = viewModel.isWorkoutActive,
+                        onClick = { viewModel.openSettingsLayer(SettingsSection.CHEST_STRAP) }
+                    )
                 }
 
                 val watchReachable = viewModel.wearWatchStatus.isWatchWithAppReachable
@@ -5765,6 +5799,10 @@ private fun SettingsLayerScreen(viewModel: LiftTrackerViewModel) {
                 listState = watchListState,
                 onBack = { viewModel.openSettingsSubScreen(null) }
             )
+            SettingsSection.CHEST_STRAP -> PolarH10SettingsSubScreen(
+                workoutActive = viewModel.isWorkoutActive,
+                onBack = { viewModel.openSettingsSubScreen(null) }
+            )
             SettingsSection.AI -> AiSettingsSubScreen(
                 viewModel = viewModel,
                 listState = aiListState,
@@ -5800,6 +5838,7 @@ private fun SettingsHubScreen(
     val grantedCount = viewModel.healthPermissions.count { it.granted }
 
     LazyColumn(
+        modifier = Modifier.testTag("settings_hub_list"),
         state = listState,
         contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 36.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -5960,6 +5999,16 @@ private fun SettingsHubScreen(
                 icon = { AppIcons.Watch(modifier = Modifier.size(22.dp), tint = GarminBlue) },
                 iconBackground = GarminBlue.copy(alpha = 0.16f),
                 onClick = { onNavigate(SettingsSection.WATCH) },
+            )
+        }
+        item {
+            CategoryTile(
+                title = "Polar H10 Chest Strap",
+                subtitle = "Live chest-strap heart rate for your sets, zones and calories; more accurate than the wrist while you grip",
+                badgeText = polarH10Badge(),
+                icon = { AppIcons.HeartPulse(modifier = Modifier.size(22.dp), tint = PulseCoral) },
+                iconBackground = PulseCoral.copy(alpha = 0.16f),
+                onClick = { onNavigate(SettingsSection.CHEST_STRAP) },
             )
         }
 

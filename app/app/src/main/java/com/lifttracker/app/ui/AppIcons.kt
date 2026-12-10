@@ -212,6 +212,50 @@ object AppIcons {
         }
     }
 
+    /** A chest strap: a band with the sensor pod in the middle, a pulse on the pod. Any brand of strap. */
+    @Composable
+    fun ChestStrap(
+        modifier: Modifier = Modifier.size(20.dp),
+        tint: Color = LocalContentColor.current,
+        strokeWidth: Dp = 1.8.dp,
+    ) {
+        Canvas(modifier = modifier) {
+            val sw = strokeWidth.toPx()
+            val w = size.width
+            val h = size.height
+
+            // Band, curving round the chest on each side of the pod
+            val leftBand = Path().apply {
+                moveTo(w * 0.04f, h * 0.30f)
+                quadraticTo(w * 0.14f, h * 0.52f, w * 0.26f, h * 0.52f)
+            }
+            val rightBand = Path().apply {
+                moveTo(w * 0.96f, h * 0.30f)
+                quadraticTo(w * 0.86f, h * 0.52f, w * 0.74f, h * 0.52f)
+            }
+            drawPath(leftBand, tint, style = Stroke(width = sw, cap = StrokeCap.Round))
+            drawPath(rightBand, tint, style = Stroke(width = sw, cap = StrokeCap.Round))
+            // Sensor pod
+            drawRoundRect(
+                color = tint,
+                topLeft = Offset(w * 0.26f, h * 0.30f),
+                size = Size(w * 0.48f, h * 0.44f),
+                cornerRadius = CornerRadius(h * 0.20f, h * 0.20f),
+                style = Stroke(width = sw),
+            )
+            // Pulse on the pod
+            val pulse = Path().apply {
+                moveTo(w * 0.34f, h * 0.53f)
+                lineTo(w * 0.44f, h * 0.53f)
+                lineTo(w * 0.49f, h * 0.41f)
+                lineTo(w * 0.55f, h * 0.63f)
+                lineTo(w * 0.59f, h * 0.53f)
+                lineTo(w * 0.66f, h * 0.53f)
+            }
+            drawPath(pulse, tint, style = Stroke(width = sw * 0.75f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        }
+    }
+
     @Composable
     fun Database(
         modifier: Modifier = Modifier.size(20.dp),
