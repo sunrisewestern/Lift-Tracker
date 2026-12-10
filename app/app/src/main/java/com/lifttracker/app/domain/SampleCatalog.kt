@@ -545,6 +545,20 @@ object SampleCatalog {
             granted = true
         ),
         HealthConnectPermissionItem(
+            key = "read_height",
+            androidPermission = "android.permission.health.READ_HEIGHT",
+            recordClassName = "HeightRecord",
+            description = "Read height for body data (BMI)",
+            granted = true
+        ),
+        HealthConnectPermissionItem(
+            key = "read_restingHeartRate",
+            androidPermission = "android.permission.health.READ_RESTING_HEART_RATE",
+            recordClassName = "RestingHeartRateRecord",
+            description = "Read resting heart rate for heart rate zones in workout analysis",
+            granted = true
+        ),
+        HealthConnectPermissionItem(
             key = "write_bodyFat",
             androidPermission = "android.permission.health.WRITE_BODY_FAT",
             recordClassName = "BodyFatRecord",

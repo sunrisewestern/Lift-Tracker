@@ -1,5 +1,6 @@
 package com.lifttracker.app
 
+import com.lifttracker.app.domain.BodyProfile
 import com.lifttracker.app.domain.HeartRateSamplePoint
 import com.lifttracker.app.domain.SessionAnalyzer
 import com.lifttracker.app.domain.SetType
@@ -83,7 +84,7 @@ class SessionAnalysisTest {
                 else -> 120.0
             }
         }
-        val analysis = SessionAnalyzer.analyze(session(exercises = listOf(bench, row), hr = hr), maxHeartRateBpm = 200)
+        val analysis = SessionAnalyzer.analyze(session(exercises = listOf(bench, row), hr = hr), body = BodyProfile(maxHeartRateBpm = 200))
 
         assertEquals(3, analysis.completedSets)
         assertEquals(4, analysis.totalSets)

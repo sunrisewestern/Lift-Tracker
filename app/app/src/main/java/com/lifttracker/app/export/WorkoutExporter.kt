@@ -64,6 +64,7 @@ object WorkoutExporter {
             ex.sets.forEachIndexed { index, s ->
                 sets.put(
                     JSONObject().apply {
+                        put("id", s.id)
                         put("index", index + 1)
                         put("type", s.setType.name.lowercase(Locale.US))
                         put("repType", s.repType.name.lowercase(Locale.US))
@@ -79,6 +80,7 @@ object WorkoutExporter {
             }
             exercises.put(
                 JSONObject().apply {
+                    put("entryId", ex.id)
                     put("exerciseId", ex.exerciseId)
                     put("title", ex.exerciseTitle)
                     put("measure", ex.measure.code)
@@ -115,6 +117,18 @@ object WorkoutExporter {
             if (session.routineId.isNotBlank()) put("routineId", session.routineId)
             put("exercises", exercises)
             put("heartRateSamples", heartRate)
+            if (session.events.isNotEmpty()) {
+                put("events", JSONArray().apply {
+                    session.events.forEach { event ->
+                        put(JSONObject().apply {
+                            put("type", event.type.code)
+                            put("time", Instant.ofEpochMilli(event.atEpochMs).toString())
+                            if (event.exerciseEntryId.isNotBlank()) put("exerciseEntryId", event.exerciseEntryId)
+                            if (event.setId.isNotBlank()) put("setId", event.setId)
+                        })
+                    }
+                })
+            }
         }
     }
 

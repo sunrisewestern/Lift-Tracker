@@ -14,11 +14,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.fittribe.musclemap.BodyGender
 import com.lifttracker.app.ai.AiController
 import com.lifttracker.app.ai.AiDataSource
 import com.lifttracker.app.ai.AiStore
 import com.lifttracker.app.domain.BodyMeasurementRecord
+import com.lifttracker.app.domain.BodyMetrics
 import com.lifttracker.app.domain.BodyMuscle
+import com.lifttracker.app.domain.BodyProfile
+import com.lifttracker.app.domain.BodyProfileCodec
+import com.lifttracker.app.domain.BodySex
 import com.lifttracker.app.domain.ExerciseAliases
 import com.lifttracker.app.domain.ExerciseFamily
 import com.lifttracker.app.domain.ExerciseStats
@@ -45,6 +50,8 @@ import com.lifttracker.app.domain.SetType
 import com.lifttracker.app.domain.WearMessageLog
 import com.lifttracker.app.domain.WearWatchStatus
 import com.lifttracker.app.domain.WeightUnit
+import com.lifttracker.app.domain.WorkoutEvent
+import com.lifttracker.app.domain.WorkoutEventType
 import com.lifttracker.app.domain.WorkoutExerciseEntry
 import com.lifttracker.app.domain.WorkoutMechanics
 import com.lifttracker.app.domain.WorkoutSession
@@ -81,6 +88,7 @@ import com.lifttracker.shared.WearProtocol
 import com.lifttracker.shared.WearRoutineSummary
 import com.lifttracker.shared.WearSetEdit
 import com.lifttracker.shared.WearWorkoutState
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -106,7 +114,8 @@ enum class MainTab(val title: String) {
 enum class ProfileLayer {
     STATISTICS,
     MONTHLY_REPORT,
-    CALENDAR
+    CALENDAR,
+    BODY_DATA
 }
 
 /** A destructive action waiting for the user to confirm it. */
@@ -157,7 +166,7 @@ class LiftTrackerViewModel : ViewModel() {
                 override val history get() = workoutHistory.toList()
                 override val routineTemplates get() = routines.toList()
                 override val unit get() = weightUnit
-                override val bodyWeightKg get() = latestWeightKg
+                override val bodyWeightKg get() = effectiveBodyWeightKg
                 override val bodyFatPercent get() = latestBodyFatPercent
                 override fun muscleOf(exerciseId: String, title: String) = findExercise(exerciseId, title)?.primaryMuscle
                 override fun exerciseOf(exerciseId: String, title: String) = findExercise(exerciseId, title)
@@ -289,6 +298,54 @@ class LiftTrackerViewModel : ViewModel() {
     /** The routine the running workout was started from; null for an empty workout. */
     var activeRoutineId by mutableStateOf<String?>(null)
 
+    /** Set ticks, unticks and rest ends of the running workout, saved with it for analysis. */
+    private val activeEvents = mutableListOf<WorkoutEvent>()
+    /** Events of the running workout so far, oldest first. */
+    val activeWorkoutEvents: List<WorkoutEvent> get() = activeEvents.toList()
+
+    /**
+     * A set's tick time and when it was taken back, so a quick re-tick can keep the real time.
+     * [restEndsAtEpochMs] is when the rest it started would have ended, if unticking stopped it.
+     */
+    private data class UndoneTick(val completedAtEpochMs: Long, val undoneAtEpochMs: Long, val restEndsAtEpochMs: Long? = null)
+    private val undoneTicks = mutableMapOf<String, UndoneTick>()
+    /** The set whose tick started the running rest. */
+    private var restStartedBySetId: String? = null
+
+    private fun logEvent(type: WorkoutEventType, atEpochMs: Long = System.currentTimeMillis(), entryId: String = "", setId: String = "") {
+        if (!isWorkoutActive) return
+        activeEvents += WorkoutEvent(type, atEpochMs, entryId, setId)
+    }
+
+    private fun clearWorkoutEvents() {
+        activeEvents.clear()
+        undoneTicks.clear()
+        restStartedBySetId = null
+    }
+
+    /** Forgets mis-press state for sets that were removed. */
+    private fun forgetSets(setIds: Collection<String>) {
+        setIds.forEach { undoneTicks.remove(it) }
+        if (restStartedBySetId in setIds) restStartedBySetId = null
+    }
+
+    /** Wall-clock time the running workout started; pausing doesn't move it. */
+    private var activeStartedAtMs = 0L
+
+    /**
+     * Ends a rest that ran out while the 1-second ticker wasn't running (app in the background),
+     * logging when it really ran out. Called before anything that acts on the rest or the sets.
+     */
+    private fun settleExpiredRest() {
+        if (restEndsAtElapsedMs <= 0L) return
+        val leftMs = restEndsAtElapsedMs - android.os.SystemClock.elapsedRealtime()
+        if (leftMs > 0L) return
+        logEvent(WorkoutEventType.REST_ENDED, System.currentTimeMillis() + leftMs)
+        restStartedBySetId = null
+        restEndsAtElapsedMs = 0L
+        restRemainingState = 0
+    }
+
     private var restRemainingState by mutableIntStateOf(0)
     /** When the running rest ends, on the SystemClock.elapsedRealtime() clock; 0 when no rest is running. */
     private var restEndsAtElapsedMs = 0L
@@ -326,7 +383,7 @@ class LiftTrackerViewModel : ViewModel() {
             val leftMs = restEndsAtElapsedMs - android.os.SystemClock.elapsedRealtime()
             restRemainingState = ((leftMs + 999L) / 1000L).toInt().coerceAtLeast(0)
             if (restRemainingState == 0) {
-                restEndsAtElapsedMs = 0L
+                settleExpiredRest()
                 publishWearState() // the workout notification switches from the countdown to the next set
             }
         }
@@ -577,12 +634,69 @@ class LiftTrackerViewModel : ViewModel() {
     val latestWeightKg: Double?
         get() = bodyMeasurements.firstOrNull { it.unit == "kg" }?.value
 
+    /** Body data entered on the Profile tab: age, sex, height, weight and heart rate. */
+    var bodyProfile by mutableStateOf(BodyProfile())
+        private set
+
+    /** The entered body weight, else the latest weight from Health Connect. */
+    val effectiveBodyWeightKg: Double?
+        get() = bodyProfile.weightKg ?: latestWeightKg
+
+    /** Latest height from Health Connect, in cm. */
+    val latestHeightCm: Double?
+        get() = bodyMeasurements.firstOrNull { it.unit == "cm" }?.value
+
+    /** Latest resting heart rate from Health Connect. */
+    val latestRestingHeartRateBpm: Int?
+        get() = bodyMeasurements.firstOrNull { it.unit == "bpm" }?.value?.roundToInt()
+
+    /** Body data for analysis: what was entered, with Health Connect filling height, weight and resting heart rate. */
+    val effectiveBodyProfile: BodyProfile
+        get() = bodyProfile.copy(
+            heightCm = bodyProfile.heightCm ?: latestHeightCm,
+            weightKg = effectiveBodyWeightKg,
+            restingHeartRateBpm = bodyProfile.restingHeartRateBpm ?: latestRestingHeartRateBpm
+        )
+
+    /** Figure for the muscle heatmaps: female when that is the entered sex. */
+    val bodyGender: BodyGender
+        get() = if (bodyProfile.sex == BodySex.FEMALE) BodyGender.Female else BodyGender.Male
+
+    /** Health Connect read permissions the body data page asks for. */
+    val bodyDataHealthPermissions: Set<String>
+        get() = HealthConnectManager.BODY_DATA_READ_PERMISSIONS
+
+    /** Body data page's "Sync from Health Connect": reads height, weight and resting heart rate. */
+    fun syncBodyDataFromHealthConnect() = syncMeasurementsFromHealthConnect(announce = true)
+
+    /**
+     * After the body data page's permission request (which only covers its own permissions):
+     * re-reads every granted permission from Health Connect, then syncs.
+     */
+    fun onBodyDataPermissionsResult() {
+        val hc = healthConnect ?: return
+        if (!isHealthConnectAvailable) return
+        viewModelScope.launch {
+            runCatching { withContext(Dispatchers.IO) { hc.grantedPermissions() } }
+                .onSuccess { granted ->
+                    applyGrantedHealthPermissions(granted)
+                    syncMeasurementsFromHealthConnect(announce = true)
+                }
+                .onFailure { healthStatusMessage = "Health Connect: ${it.message ?: it.javaClass.simpleName}" }
+        }
+    }
+
+    fun updateBodyProfile(profile: BodyProfile) {
+        bodyProfile = profile
+        prefs?.edit()?.putString(BodyProfileCodec.PREFS_KEY, BodyProfileCodec.encode(profile))?.apply()
+    }
+
     val latestBodyFatPercent: Double?
         get() = bodyMeasurements.firstOrNull { it.unit == "%" }?.value
 
     val canReadMeasurementsFromHealthConnect: Boolean
         get() = isHealthConnectAvailable &&
-            healthPermissions.any { (it.key == "read_weight" || it.key == "read_bodyFat") && it.granted }
+            healthPermissions.any { it.key.startsWith("read_") && it.granted }
     val healthSyncingSessionIds = mutableStateListOf<String>()
 
     val isHealthConnectAvailable: Boolean
@@ -701,6 +815,9 @@ class LiftTrackerViewModel : ViewModel() {
 
     private companion object {
         const val MAX_STORED_MEASUREMENTS = 200
+
+        /** Re-ticking a set within this long of unticking it keeps the set's original time. */
+        const val MISPRESS_WINDOW_MS = 120_000L
     }
 
     private fun timestampLabel(): String = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date())
@@ -817,6 +934,7 @@ class LiftTrackerViewModel : ViewModel() {
         themeConfig = ThemeConfig.fromPrefs(sp)
         autoSyncWorkoutsToHealthConnect = sp.getBoolean("hc_auto_sync", true)
         autoSyncMeasurementsFromHealthConnect = sp.getBoolean("hc_auto_import_measurements", true)
+        bodyProfile = BodyProfileCodec.decode(sp.getString(BodyProfileCodec.PREFS_KEY, null))
         lastMeasurementSyncLabel = sp.getString("hc_last_measurement_sync", null)
         bodyMeasurements.clear()
         bodyMeasurements.addAll(parseStoredMeasurements(sp.getString("body_measurements", null)))
@@ -1779,6 +1897,8 @@ class LiftTrackerViewModel : ViewModel() {
     }
 
     private fun onWorkoutStarted() {
+        clearWorkoutEvents()
+        activeStartedAtMs = System.currentTimeMillis()
         activeHeartRateSamples.clear()
         liveHeartRateBpm = 0
         publishWearState()
@@ -1815,6 +1935,7 @@ class LiftTrackerViewModel : ViewModel() {
         workoutBannerMessage = null
         activeExercises.clear()
         activeRoutineId = null
+        clearWorkoutEvents()
         activeHeartRateSamples.clear()
         liveHeartRateBpm = 0
         publishWearState()
@@ -1946,22 +2067,57 @@ class LiftTrackerViewModel : ViewModel() {
         if (exerciseIndex !in activeExercises.indices) return
         val ex = activeExercises[exerciseIndex]
         if (setIndex !in ex.sets.indices) return
+        settleExpiredRest()
         val currentSet = ex.sets[setIndex]
         val updatedCompleted = !currentSet.completed
+        val now = System.currentTimeMillis()
+        // A set ticked again soon after being unticked was unticked by mistake: it keeps the time it was really done.
+        val restored = if (updatedCompleted) {
+            undoneTicks.remove(currentSet.id)?.takeIf { now - it.undoneAtEpochMs <= MISPRESS_WINDOW_MS }
+        } else {
+            null
+        }
+        // Unticking the set that started the running rest stops that rest (it may never have been done).
+        val stopsRest = !updatedCompleted && restStartedBySetId == currentSet.id && restTimerRemainingSeconds > 0
+        if (updatedCompleted) {
+            logEvent(WorkoutEventType.SET_COMPLETED, now, ex.id, currentSet.id)
+        } else {
+            logEvent(WorkoutEventType.SET_UNCOMPLETED, now, ex.id, currentSet.id)
+            if (currentSet.completedAtEpochMs > 0L) {
+                undoneTicks[currentSet.id] = UndoneTick(
+                    completedAtEpochMs = currentSet.completedAtEpochMs,
+                    undoneAtEpochMs = now,
+                    restEndsAtEpochMs = if (stopsRest) now + restTimerRemainingSeconds * 1000L else null
+                )
+            }
+        }
         val updatedSets = ex.sets.toMutableList()
         updatedSets[setIndex] = currentSet.copy(
             completed = updatedCompleted,
-            completedAtEpochMs = if (updatedCompleted) System.currentTimeMillis() else 0L
+            completedAtEpochMs = if (updatedCompleted) restored?.completedAtEpochMs ?: now else 0L
         )
         activeExercises[exerciseIndex] = ex.copy(sets = updatedSets)
 
         if (updatedCompleted) {
             activeExerciseIndex = exerciseIndex
             activeSetIndex = (setIndex + 1).coerceAtMost(updatedSets.size - 1)
-            if (autoStartRestTimer && ex.restTimerSeconds > 0) {
-                restTimerTargetSeconds = ex.restTimerSeconds
-                restTimerRemainingSeconds = ex.restTimerSeconds
+            if (restored == null) {
+                if (autoStartRestTimer && ex.restTimerSeconds > 0) {
+                    restTimerTargetSeconds = ex.restTimerSeconds
+                    restTimerRemainingSeconds = ex.restTimerSeconds
+                    restStartedBySetId = currentSet.id
+                }
+            } else {
+                // A restored tick gets back the rest the mis-press stopped, with the time it has left.
+                val leftSeconds = restored.restEndsAtEpochMs?.let { ((it - now + 999L) / 1000L).toInt() } ?: 0
+                if (leftSeconds > 0 && restTimerRemainingSeconds == 0) {
+                    restTimerRemainingSeconds = leftSeconds
+                    restStartedBySetId = currentSet.id
+                }
             }
+        } else if (stopsRest) {
+            restTimerRemainingSeconds = 0
+            restStartedBySetId = null
         }
         publishWearState()
     }
@@ -2064,6 +2220,7 @@ class LiftTrackerViewModel : ViewModel() {
         if (exerciseIndex !in activeExercises.indices) return
         val ex = activeExercises[exerciseIndex]
         if (ex.sets.size <= 1 || setIndex !in ex.sets.indices) return
+        forgetSets(listOf(ex.sets[setIndex].id))
         val updatedSets = ex.sets.toMutableList()
             .apply { removeAt(setIndex) }
             .mapIndexed { idx, set -> set.copy(setNumber = idx + 1) }
@@ -2096,6 +2253,7 @@ class LiftTrackerViewModel : ViewModel() {
 
     fun removeActiveExercise(exerciseIndex: Int) {
         if (exerciseIndex !in activeExercises.indices) return
+        forgetSets(activeExercises[exerciseIndex].sets.map { it.id })
         activeExercises.removeAt(exerciseIndex)
         activeExerciseIndex = activeExerciseIndex.coerceIn(0, (activeExercises.size - 1).coerceAtLeast(0))
         publishWearState()
@@ -2115,6 +2273,8 @@ class LiftTrackerViewModel : ViewModel() {
 
     fun replaceActiveExercise(exerciseIndex: Int, def: ExerciseDefinition) {
         val ex = activeExercises.getOrNull(exerciseIndex) ?: return
+        // The new exercise keeps the set ids; an untick on the old exercise must not carry over.
+        ex.sets.forEach { undoneTicks.remove(it.id) }
         val replaced = ex.replacedWith(def)
         activeExercises[exerciseIndex] = replaced.copy(
             sets = ex.sets.zip(replaced.sets) { old, new -> if (old.completed) new else null }.let { kept ->
@@ -2154,11 +2314,22 @@ class LiftTrackerViewModel : ViewModel() {
     }
 
     fun adjustRestTimer(deltaSeconds: Int) {
-        restTimerRemainingSeconds = (restTimerRemainingSeconds + deltaSeconds).coerceAtLeast(0)
+        settleExpiredRest()
+        val before = restTimerRemainingSeconds
+        restTimerRemainingSeconds = (before + deltaSeconds).coerceAtLeast(0)
+        // Taking the rest down to nothing ends it, like Skip.
+        if (before > 0 && restTimerRemainingSeconds == 0) {
+            logEvent(WorkoutEventType.REST_SKIPPED)
+            restStartedBySetId = null
+        }
         publishWearState()
     }
 
     fun skipRestTimer() {
+        // A rest that already ran out in the background was not skipped.
+        settleExpiredRest()
+        if (restTimerRemainingSeconds > 0) logEvent(WorkoutEventType.REST_SKIPPED)
+        restStartedBySetId = null
         restTimerRemainingSeconds = 0
         publishWearState()
     }
@@ -2170,14 +2341,17 @@ class LiftTrackerViewModel : ViewModel() {
     }
 
     fun finishActiveWorkout() {
+        settleExpiredRest()
         val wasActive = isWorkoutActive
         var finishedSessionId: String? = null
         if (activeExercises.isNotEmpty()) {
             // Rounded up, so a set or heart rate sample from the last fraction of a second still falls inside.
             val nowSec = (System.currentTimeMillis() + 999L) / 1000L
             val startSec = nowSec - workoutElapsedSeconds.coerceAtLeast(60L)
+            // Pausing moves startSec later than the real start; heart rate from before it still belongs to the sets.
+            val samplesFromMs = if (activeStartedAtMs > 0L) minOf(startSec * 1000L, activeStartedAtMs) else startSec * 1000L
             val samples = activeHeartRateSamples
-                .filter { it.heartRateTimestampMs in (startSec * 1000L)..(nowSec * 1000L) }
+                .filter { it.heartRateTimestampMs in samplesFromMs..(nowSec * 1000L) }
             val completedSession = WorkoutSession(
                 id = "wk_${System.currentTimeMillis()}",
                 title = activeWorkoutTitle.ifBlank { "Strength Session" },
@@ -2186,10 +2360,11 @@ class LiftTrackerViewModel : ViewModel() {
                 notes = activeWorkoutNotes,
                 exercises = activeExercises.toList(),
                 averageHeartRateBpm = if (samples.isEmpty()) 0 else samples.map { it.heartRate }.average().toInt(),
-                caloriesBurnedKcal = activeEstimatedCalories,
+                caloriesBurnedKcal = workoutCalories(nowSec - startSec, samples),
                 syncedToHealthConnect = false,
                 heartRateSamples = samples,
-                routineId = activeRoutineId.orEmpty()
+                routineId = activeRoutineId.orEmpty(),
+                events = activeEvents.toList()
             )
             workoutHistory.add(0, completedSession)
             persistWorkoutSessionToDb(completedSession)
@@ -2203,6 +2378,7 @@ class LiftTrackerViewModel : ViewModel() {
         restTimerRemainingSeconds = 0
         workoutBannerMessage = null
         activeRoutineId = null
+        clearWorkoutEvents()
         activeHeartRateSamples.clear()
         liveHeartRateBpm = 0
         selectedTab = MainTab.WORKOUT
@@ -2216,6 +2392,24 @@ class LiftTrackerViewModel : ViewModel() {
                 syncWorkoutToHealthConnect(id)
             }
         }
+    }
+
+    /**
+     * Calories for a finished workout: from heart rate when the watch recorded it and age and
+     * weight are known, else the duration-and-sets estimate.
+     */
+    private fun workoutCalories(durationSeconds: Long, samples: List<HeartRateSamplePoint>): Double {
+        val valid = samples.filter { it.heartRate in 1.0..300.0 }
+        val fromHeartRate = valid.takeIf { it.isNotEmpty() && durationSeconds >= 300L }?.let { points ->
+            BodyMetrics.heartRateCalories(
+                averageBpm = points.map { it.heartRate }.average(),
+                minutes = durationSeconds / 60.0,
+                ageYears = bodyProfile.ageIn(LocalDate.now().year),
+                weightKg = effectiveBodyWeightKg,
+                sex = bodyProfile.sex
+            )
+        }
+        return fromHeartRate ?: activeEstimatedCalories
     }
 
     fun startRoutineAsWorkout(routine: RoutineTemplate) {
@@ -2406,9 +2600,12 @@ class LiftTrackerViewModel : ViewModel() {
             )
         }
         val replaced = mapped.map { it.id }.toSet() + deletedIds
+        // Capped per kind, so daily resting heart rates can't push out the weight history.
         val merged = (bodyMeasurements.filter { it.id !in replaced } + mapped)
             .sortedByDescending { it.epochSeconds }
-            .take(MAX_STORED_MEASUREMENTS)
+            .groupBy { it.unit }
+            .flatMap { (_, ofKind) -> ofKind.take(MAX_STORED_MEASUREMENTS) }
+            .sortedByDescending { it.epochSeconds }
         bodyMeasurements.clear()
         bodyMeasurements.addAll(merged)
         prefs?.edit()?.putString("body_measurements", serializeMeasurements(merged))?.apply()
@@ -2463,7 +2660,7 @@ class LiftTrackerViewModel : ViewModel() {
             return
         }
         if (!canReadMeasurementsFromHealthConnect) {
-            if (announce) healthStatusMessage = "Grant the weight and body fat read permissions first."
+            if (announce) healthStatusMessage = "Grant a Health Connect read permission (weight, body fat, height or resting heart rate) first."
             return
         }
         if (isMeasurementSyncInProgress) return
@@ -2486,9 +2683,9 @@ class LiftTrackerViewModel : ViewModel() {
                     }
                     if (announce) {
                         healthStatusMessage = if (changed == 0) {
-                            "Weight and body fat are up to date."
+                            "Body measurements are up to date."
                         } else {
-                            "Synced $changed weight / body fat change(s) from Health Connect."
+                            "Synced $changed body measurement change(s) from Health Connect."
                         }
                     }
                 }

@@ -94,8 +94,13 @@ object TrainingContext {
                     append(", avg HR $bpm bpm, peak ${analysis.exercises[idx].peakBpm ?: bpm}")
                 }
                 appendLine()
+                val setStats = analysis.exercises.getOrNull(idx)?.sets.orEmpty().associateBy { it.setId }
                 ex.sets.forEach { s ->
                     append("  ${s.setNumber}. ${setText(s, unit)}")
+                    setStats[s.id]?.let { stat ->
+                        stat.workSeconds?.let { append(", ${it}s") }
+                        stat.peakBpm?.let { append(", peak HR $it") }
+                    }
                     appendLine(if (s.completed) "" else " (not completed)")
                 }
             }

@@ -48,7 +48,7 @@ class WorkoutMechanicsTest {
         val vm = LiftTrackerViewModel()
         assertTrue(vm.exercises.size >= 8)
         assertTrue(vm.routines.size >= 4)
-        assertEquals(7, vm.healthPermissions.size)
+        assertEquals(9, vm.healthPermissions.size)
         // Integrations report nothing until the real services are queried.
         assertTrue(!vm.wearWatchStatus.hasConnectedWatch)
         assertTrue(vm.healthPermissions.none { it.granted })

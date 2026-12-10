@@ -31,7 +31,7 @@ object WorkoutMechanics {
     const val HEALTH_CONNECT_SDK_UNAVAILABLE: Int = 1
     const val HEALTH_CONNECT_SDK_UPDATE_REQUIRED: Int = 2
     const val HEALTH_CONNECT_SDK_AVAILABLE: Int = 3
-    const val HEALTH_CONNECT_PERMISSION_COUNT: Int = 7
+    const val HEALTH_CONNECT_PERMISSION_COUNT: Int = 9
 
     // SQLiteWorkoutStorage constants
     const val SQLITE_STORAGE_DIR: String = "BigStorage"
@@ -396,7 +396,9 @@ data class WorkoutSession(
     /** Heart rate samples streamed from the watch during the session. */
     val heartRateSamples: List<HeartRateSamplePoint> = emptyList(),
     /** The routine the workout was started from; blank for an empty workout or one logged before this was recorded. */
-    val routineId: String = ""
+    val routineId: String = "",
+    /** Set ticks, unticks and rest ends in the order they happened, for matching heart rate to sets. */
+    val events: List<WorkoutEvent> = emptyList()
 ) {
     val durationSeconds: Long
         get() = (endTimeEpochSeconds - startTimeEpochSeconds).coerceAtLeast(0L)
@@ -409,6 +411,31 @@ data class WorkoutSession(
     val completedSetsCount: Int
         get() = exercises.sumOf { ex -> ex.sets.count { it.completed } }
 }
+
+/** Something the user did during a workout, kept with the workout for analysis. */
+enum class WorkoutEventType(val code: String) {
+    /** A set was ticked off: the set has just ended. */
+    SET_COMPLETED("done"),
+    /** A tick was taken back, usually a mis-press. */
+    SET_UNCOMPLETED("undone"),
+    /** The rest countdown ran out: the next set is about to start. */
+    REST_ENDED("rest_end"),
+    /** The rest was skipped: the next set is starting now. */
+    REST_SKIPPED("rest_skip");
+
+    companion object {
+        fun fromCode(code: String?): WorkoutEventType? = entries.find { it.code == code }
+    }
+}
+
+data class WorkoutEvent(
+    val type: WorkoutEventType,
+    val atEpochMs: Long,
+    /** [WorkoutExerciseEntry.id] for set events; blank for rest events. */
+    val exerciseEntryId: String = "",
+    /** [WorkoutSetEntry.id] for set events; blank for rest events. */
+    val setId: String = ""
+)
 
 data class ExerciseHistoryPoint(
     val workoutId: String,

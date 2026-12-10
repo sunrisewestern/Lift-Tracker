@@ -39,8 +39,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lifttracker.app.domain.HeartRateSummary
+import com.lifttracker.app.domain.MaxHeartRateSource
 import com.lifttracker.app.domain.SessionAnalysis
 import com.lifttracker.app.domain.SessionAnalyzer
+import com.lifttracker.app.domain.SetStartSource
+import com.lifttracker.app.domain.SetType
 import com.lifttracker.app.domain.WeightUnit
 import com.lifttracker.app.domain.WorkoutMechanics
 import com.lifttracker.app.domain.WorkoutSession
@@ -74,8 +77,9 @@ private val ZoneColors = listOf(
 @Composable
 internal fun SessionAnalysisCard(viewModel: LiftTrackerViewModel, session: WorkoutSession) {
     val historySize = viewModel.workoutHistory.size
-    val analysis = remember(session, historySize) {
-        SessionAnalyzer.analyze(session, viewModel.workoutHistory.toList())
+    val body = viewModel.effectiveBodyProfile
+    val analysis = remember(session, historySize, body) {
+        SessionAnalyzer.analyze(session, viewModel.workoutHistory.toList(), body)
     }
     val unit = viewModel.weightUnit
     Card(
@@ -103,6 +107,18 @@ internal fun SessionAnalysisCard(viewModel: LiftTrackerViewModel, session: Worko
             if (analysis.exercises.isNotEmpty()) {
                 HorizontalDivider(color = CardOutline)
                 ExerciseBreakdown(analysis, unit)
+            }
+            if (analysis.undoneTicks > 0) {
+                Text(
+                    text = if (analysis.undoneTicks == 1) {
+                        "1 tick was taken back during this workout; set times use the final ticks, and a set re-ticked within 2 minutes keeps its original time."
+                    } else {
+                        "${analysis.undoneTicks} ticks were taken back during this workout; set times use the final ticks, and a set re-ticked within 2 minutes keeps its original time."
+                    },
+                    color = TextSecondary,
+                    fontSize = 11.sp,
+                    modifier = Modifier.testTag("session_analysis_undone")
+                )
             }
             if (!analysis.hasSetTimes) {
                 Text(
@@ -135,6 +151,15 @@ private fun OverviewRow(analysis: SessionAnalysis, unit: WeightUnit) {
                 .weight(1f)
                 .testTag("session_analysis_avg_rest")
         )
+        analysis.averageWorkSeconds?.let { work ->
+            StatTile(
+                label = "AVG SET",
+                value = WorkoutMechanics.formatClock(work),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("session_analysis_avg_set")
+            )
+        }
     }
 }
 
@@ -188,8 +213,25 @@ private fun HeartRateSection(heartRate: HeartRateSummary, analysis: SessionAnaly
                 valueColor = AccentGreen
             )
         }
+        heartRate.caloriesKcal?.let { kcal ->
+            Text(
+                text = "≈ $kcal kcal from heart rate, age, weight and sex",
+                color = TextPrimary,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.testTag("session_analysis_hr_calories")
+            )
+        }
         HeartRateChart(heartRate, analysis, session)
         ZoneBreakdown(heartRate)
+        if (heartRate.referenceSource == MaxHeartRateSource.HIGHEST_RECORDED) {
+            Text(
+                text = "Add your birth year or max heart rate in Profile › Body data for zones based on you, and calories from heart rate.",
+                color = TextSecondary,
+                fontSize = 11.sp,
+                modifier = Modifier.testTag("session_analysis_body_hint")
+            )
+        }
         if (heartRate.averageRecoveryBpm != null) {
             Text(
                 text = "Recovery: how far your heart rate dropped, on average, between the end of a set and the start of the next.",
@@ -210,6 +252,13 @@ private fun HeartRateChart(heartRate: HeartRateSummary, analysis: SessionAnalysi
             .map { (it.completedAtEpochMs - startMs) / 1000L }
             .filter { it in 0..durationSec }
     }
+    // Start to tick of each set whose start is known: shaded behind the line.
+    val setSpans = remember(analysis) {
+        analysis.exercises.flatMap { it.sets }.mapNotNull { set ->
+            set.startedAtEpochMs?.let { (it - startMs) / 1000L to (set.completedAtEpochMs - startMs) / 1000L }
+        }.filter { (_, to) -> to in 0..durationSec }.map { (from, to) -> from.coerceAtLeast(0L) to to }
+    }
+    val spanColor = AccentCyan.copy(alpha = 0.14f)
     val lineColor = AccentRed
     val gridColor = CardOutline
     val markColor = AccentCyan.copy(alpha = 0.55f)
@@ -217,7 +266,9 @@ private fun HeartRateChart(heartRate: HeartRateSummary, analysis: SessionAnalysi
     val maxBpm = heartRate.maxBpm + 5
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         Text("$maxBpm bpm", color = TextSecondary, fontSize = 10.sp)
-        if (setMarks.isNotEmpty()) Text("┃ set done", color = markColor, fontSize = 10.sp)
+        if (setMarks.isNotEmpty()) {
+            Text(if (setSpans.isNotEmpty()) "░ set  ┃ tick" else "┃ set done", color = markColor, fontSize = 10.sp)
+        }
     }
     Canvas(
         modifier = Modifier
@@ -236,6 +287,14 @@ private fun HeartRateChart(heartRate: HeartRateSummary, analysis: SessionAnalysi
         fun yAt(bpm: Int) = size.height - size.height * ((bpm - minBpm) / range).coerceIn(0f, 1f)
         listOf(0f, 0.5f, 1f).forEach { f ->
             drawLine(gridColor, Offset(0f, size.height * f), Offset(size.width, size.height * f), strokeWidth = 1.dp.toPx())
+        }
+        setSpans.forEach { (from, to) ->
+            val left = xAt(from)
+            drawRect(
+                color = spanColor,
+                topLeft = Offset(left, 0f),
+                size = androidx.compose.ui.geometry.Size((xAt(to) - left).coerceAtLeast(1f), size.height)
+            )
         }
         setMarks.forEach { sec ->
             val x = xAt(sec)
@@ -264,7 +323,11 @@ private fun ZoneBreakdown(heartRate: HeartRateSummary) {
     if (total <= 0L || heartRate.referenceMaxBpm <= 0) return
     Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.testTag("session_analysis_zones")) {
         Text(
-            text = "Time in zones (of ${heartRate.referenceMaxBpm} bpm, the highest heart rate you've recorded)",
+            text = if (heartRate.restingBpm != null) {
+                "Time in zones (heart rate reserve: ${heartRate.restingBpm}–${heartRate.referenceMaxBpm} bpm, max ${heartRate.referenceSource.description})"
+            } else {
+                "Time in zones (of ${heartRate.referenceMaxBpm} bpm, ${heartRate.referenceSource.description})"
+            },
             color = TextSecondary,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold
@@ -335,7 +398,10 @@ private fun ExerciseBreakdown(analysis: SessionAnalysis, unit: WeightUnit) {
                 val details = buildList {
                     add("${ex.completedSets}/${ex.totalSets} sets")
                     if (ex.volumeKg > 0.0) add(WorkoutMechanics.formatWeight(ex.volumeKg, unit))
-                    if (ex.bestOneRepMaxKg > 0.0) add("e1RM ${WorkoutMechanics.formatWeight(ex.bestOneRepMaxKg, unit)}")
+                    if (ex.bestOneRepMaxKg > 0.0) {
+                        val perBodyWeight = ex.oneRepMaxPerBodyWeight?.let { " (${String.format(java.util.Locale.US, "%.2f", it)}× BW)" }.orEmpty()
+                        add("e1RM ${WorkoutMechanics.formatWeight(ex.bestOneRepMaxKg, unit)}$perBodyWeight")
+                    }
                     ex.activeSeconds?.takeIf { it > 0 }?.let { add(WorkoutMechanics.formatDuration(it)) }
                     ex.averageRestSeconds?.let { add("rest ${WorkoutMechanics.formatClock(it)}") }
                 }
@@ -346,6 +412,26 @@ private fun ExerciseBreakdown(analysis: SessionAnalysis, unit: WeightUnit) {
                         color = AccentRed,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
+                    )
+                }
+                val detailedSets = ex.sets.filter { it.peakBpm != null || it.workSeconds != null }
+                detailedSets.forEach { set ->
+                    val parts = buildList {
+                        set.workSeconds?.let {
+                            // A start read from heart rate is approximate.
+                            val approx = if (set.startSource == SetStartSource.HEART_RATE) "~" else ""
+                            add(approx + WorkoutMechanics.formatClock(it.toInt()))
+                        }
+                        set.averageBpm?.let { add("♥ $it avg") }
+                        set.peakBpm?.let { add("$it peak") }
+                        set.restBeforeSeconds?.let { add("after ${WorkoutMechanics.formatClock(it.toInt())} rest") }
+                    }
+                    Text(
+                        text = "  Set ${set.setNumber}${if (set.setType == SetType.NORMAL) "" else set.setType.code}: " +
+                            parts.joinToString(" · "),
+                        color = TextSecondary,
+                        fontSize = 11.sp,
+                        modifier = Modifier.testTag("session_analysis_set_${set.setId}")
                     )
                 }
             }

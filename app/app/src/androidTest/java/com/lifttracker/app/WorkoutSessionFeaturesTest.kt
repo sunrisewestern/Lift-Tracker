@@ -1,6 +1,7 @@
 package com.lifttracker.app
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -11,6 +12,8 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.lifttracker.app.domain.HeartRateSamplePoint
+import com.lifttracker.app.domain.WorkoutEvent
+import com.lifttracker.app.domain.WorkoutEventType
 import com.lifttracker.app.domain.WorkoutExerciseEntry
 import com.lifttracker.app.domain.WorkoutSession
 import com.lifttracker.app.domain.WorkoutSetEntry
@@ -131,6 +134,8 @@ class WorkoutSessionFeaturesTest {
                 )
             ),
             averageHeartRateBpm = 130,
+            // One mis-pressed tick, taken back.
+            events = listOf(WorkoutEvent(WorkoutEventType.SET_UNCOMPLETED, startMs + 200_000L, "e_bench", "s2")),
             heartRateSamples = (0L..900L step 15).map { sec ->
                 HeartRateSamplePoint(startMs + sec * 1000L, if (sec in 100..140 || sec in 280..320) 165.0 else 115.0)
             }
@@ -147,9 +152,16 @@ class WorkoutSessionFeaturesTest {
         rule.onNodeWithTag("session_analysis_hr_chart", useUnmergedTree = true).assertExists()
         rule.onNodeWithTag("session_analysis_zones", useUnmergedTree = true).assertExists()
         rule.onNodeWithTag("session_analysis_exercise_e_bench", useUnmergedTree = true).assertExists()
-        // Peak 165 bpm, rest between the two bench sets 3:00.
+        // Peak 165 bpm. Heart rate is last at its rest low at 90 s and 270 s, so the sets start there:
+        // each took ~0:30, and the rest between them ran 120 s → 270 s = 2:30.
         rule.onNode(hasText("165").and(hasAncestorTag("session_analysis_hr")), useUnmergedTree = true).assertExists()
-        rule.onNode(hasText("3:00").and(hasAncestorTag("session_analysis_avg_rest")), useUnmergedTree = true).assertExists()
+        rule.onNode(hasText("2:30").and(hasAncestorTag("session_analysis_avg_rest")), useUnmergedTree = true).assertExists()
+        rule.onNode(hasText("0:30").and(hasAncestorTag("session_analysis_avg_set")), useUnmergedTree = true).assertExists()
+        rule.onNodeWithTag("session_analysis_set_s1", useUnmergedTree = true)
+            .assertTextEquals("  Set 1: ~0:30 · ♥ 165 avg · 165 peak")
+        rule.onNodeWithTag("session_analysis_set_s2", useUnmergedTree = true)
+            .assertTextEquals("  Set 1: ~0:30 · ♥ 165 avg · 165 peak · after 2:30 rest")
+        rule.onNodeWithTag("session_analysis_undone", useUnmergedTree = true).assertExists()
         assertTrue(vm.isWorkoutSessionDetailLayerOpen)
     }
 

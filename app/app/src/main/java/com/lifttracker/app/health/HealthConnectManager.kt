@@ -10,10 +10,12 @@ import androidx.health.connect.client.changes.DeletionChange
 import androidx.health.connect.client.changes.UpsertionChange
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.BodyFatRecord
+import androidx.health.connect.client.records.HeightRecord
 import androidx.health.connect.client.records.ExerciseSessionRecord
 import androidx.health.connect.client.records.HeartRateRecord
 import androidx.health.connect.client.records.Record
 import androidx.health.connect.client.records.TotalCaloriesBurnedRecord
+import androidx.health.connect.client.records.RestingHeartRateRecord
 import androidx.health.connect.client.records.WeightRecord
 import androidx.health.connect.client.records.metadata.Metadata
 import androidx.health.connect.client.request.ChangesTokenRequest
@@ -38,7 +40,11 @@ enum class MeasurementType(
     val recordClass: KClass<out Record>
 ) {
     WEIGHT("write_weight", "read_weight", "kg", WeightRecord::class),
-    BODY_FAT("write_bodyFat", "read_bodyFat", "%", BodyFatRecord::class)
+    BODY_FAT("write_bodyFat", "read_bodyFat", "%", BodyFatRecord::class),
+    /** Read only, for the Profile's body data. */
+    HEIGHT("write_height", "read_height", "cm", HeightRecord::class),
+    /** Read only, for the Profile's body data. */
+    RESTING_HEART_RATE("write_restingHeartRate", "read_restingHeartRate", "bpm", RestingHeartRateRecord::class)
 }
 
 data class HealthMeasurement(
@@ -208,22 +214,41 @@ class HealthConnectManager(context: Context) {
                 require(value in 0.0..100.0) { "Body fat must be between 0 and 100 %" }
                 BodyFatRecord(time = time, zoneOffset = offset, percentage = Percentage(value), metadata = metadata)
             }
+            MeasurementType.HEIGHT, MeasurementType.RESTING_HEART_RATE ->
+                throw IllegalArgumentException("${type.name} is only read from Health Connect")
         }
         client.insertRecords(listOf(record))
     }
 
-    /** Reads measurements of the last [days] days, newest first. Types without read permission are skipped. */
-    suspend fun readRecentMeasurements(days: Long = 90): List<HealthMeasurement> {
+    /**
+     * Reads measurements of the last [days] days (height: ten years, as it is measured rarely),
+     * newest first. Types without read permission are skipped. Each type returns its newest page
+     * of records, so a long resting heart rate history can't crowd out the latest values.
+     */
+    suspend fun readRecentMeasurements(
+        days: Long = 90,
+        types: Collection<MeasurementType> = MeasurementType.entries
+    ): List<HealthMeasurement> {
         val granted = grantedPermissions()
-        val range = TimeRangeFilter.after(Instant.now().minus(days, ChronoUnit.DAYS))
+        fun since(lookBackDays: Long) = TimeRangeFilter.after(Instant.now().minus(lookBackDays, ChronoUnit.DAYS))
+        val range = since(days)
         val result = mutableListOf<HealthMeasurement>()
-        if (HealthPermission.getReadPermission(WeightRecord::class) in granted) {
-            client.readRecords(ReadRecordsRequest(WeightRecord::class, range)).records
-                .mapTo(result) { it.toMeasurement() }
-        }
-        if (HealthPermission.getReadPermission(BodyFatRecord::class) in granted) {
-            client.readRecords(ReadRecordsRequest(BodyFatRecord::class, range)).records
-                .mapTo(result) { it.toMeasurement() }
+        for (type in types) {
+            if (HealthPermission.getReadPermission(type.recordClass) !in granted) continue
+            when (type) {
+                MeasurementType.WEIGHT ->
+                    client.readRecords(ReadRecordsRequest(WeightRecord::class, range, ascendingOrder = false)).records
+                        .mapTo(result) { it.toMeasurement() }
+                MeasurementType.BODY_FAT ->
+                    client.readRecords(ReadRecordsRequest(BodyFatRecord::class, range, ascendingOrder = false)).records
+                        .mapTo(result) { it.toMeasurement() }
+                MeasurementType.HEIGHT ->
+                    client.readRecords(ReadRecordsRequest(HeightRecord::class, since(maxOf(days, 3650L)), ascendingOrder = false)).records
+                        .mapTo(result) { it.toMeasurement() }
+                MeasurementType.RESTING_HEART_RATE ->
+                    client.readRecords(ReadRecordsRequest(RestingHeartRateRecord::class, range, ascendingOrder = false)).records
+                        .mapTo(result) { it.toMeasurement() }
+            }
         }
         return result.sortedByDescending { it.time }
     }
@@ -239,12 +264,14 @@ class HealthConnectManager(context: Context) {
         val out = mutableListOf<HealthMeasurement>()
         val deleted = mutableListOf<String>()
         var reset = false
+        // Saved only once every type has been read, so a failure part-way loses no changes.
+        val nextTokens = mutableMapOf<MeasurementType, String>()
         for (type in MeasurementType.entries) {
             if (HealthPermission.getReadPermission(type.recordClass) !in granted) continue
             var token = storedChangeToken(type)
             if (token == null) {
                 reset = true
-                out += readRecentMeasurements().filter { it.type == type }
+                out += readRecentMeasurements(types = listOf(type))
                 token = client.getChangesToken(ChangesTokenRequest(setOf(type.recordClass)))
             } else {
                 var expired = false
@@ -262,6 +289,8 @@ class HealthConnectManager(context: Context) {
                             when (val record = change.record) {
                                 is WeightRecord -> out += record.toMeasurement()
                                 is BodyFatRecord -> out += record.toMeasurement()
+                                is HeightRecord -> out += record.toMeasurement()
+                                is RestingHeartRateRecord -> out += record.toMeasurement()
                                 else -> Unit
                             }
                         }
@@ -271,12 +300,13 @@ class HealthConnectManager(context: Context) {
                 }
                 if (expired) {
                     reset = true
-                    out += readRecentMeasurements().filter { it.type == type }
+                    out += readRecentMeasurements(types = listOf(type))
                     token = client.getChangesToken(ChangesTokenRequest(setOf(type.recordClass)))
                 }
             }
-            prefs.edit().putString(tokenKey(type), token).apply()
+            token?.let { nextTokens[type] = it }
         }
+        prefs.edit().apply { nextTokens.forEach { (type, token) -> putString(tokenKey(type), token) } }.apply()
         return MeasurementChanges(out.sortedByDescending { it.time }, deleted, reset)
     }
 
@@ -290,15 +320,32 @@ class HealthConnectManager(context: Context) {
         MeasurementType.BODY_FAT, percentage.value, time, metadata.id, metadata.dataOrigin.packageName
     )
 
+    private fun HeightRecord.toMeasurement() = HealthMeasurement(
+        MeasurementType.HEIGHT, height.inMeters * 100.0, time, metadata.id, metadata.dataOrigin.packageName
+    )
+
+    private fun RestingHeartRateRecord.toMeasurement() = HealthMeasurement(
+        MeasurementType.RESTING_HEART_RATE, beatsPerMinute.toDouble(), time, metadata.id, metadata.dataOrigin.packageName
+    )
+
     companion object {
         val PERMISSION_WRITE_EXERCISE = HealthPermission.getWritePermission(ExerciseSessionRecord::class)
         val PERMISSION_WRITE_CALORIES = HealthPermission.getWritePermission(TotalCaloriesBurnedRecord::class)
         val PERMISSION_WRITE_HEART_RATE = HealthPermission.getWritePermission(HeartRateRecord::class)
 
         /** The seven permissions declared in the manifest. */
+        /** What the Profile's body data can fill in from Health Connect. */
+        val BODY_DATA_READ_PERMISSIONS: Set<String> = setOf(
+            HealthPermission.getReadPermission(HeightRecord::class),
+            HealthPermission.getReadPermission(WeightRecord::class),
+            HealthPermission.getReadPermission(RestingHeartRateRecord::class)
+        )
+
         val ALL_PERMISSIONS: Set<String> = setOf(
             HealthPermission.getReadPermission(BodyFatRecord::class),
             HealthPermission.getReadPermission(WeightRecord::class),
+            HealthPermission.getReadPermission(HeightRecord::class),
+            HealthPermission.getReadPermission(RestingHeartRateRecord::class),
             HealthPermission.getWritePermission(BodyFatRecord::class),
             HealthPermission.getWritePermission(WeightRecord::class),
             PERMISSION_WRITE_EXERCISE,

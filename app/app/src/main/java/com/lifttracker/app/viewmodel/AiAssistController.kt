@@ -423,7 +423,7 @@ class AiAssistController(private val vm: LiftTrackerViewModel, private val scope
             routine = routine,
             goal = optimizeGoal,
             unit = unit,
-            profile = TrainingContext.profile(unit, vm.latestWeightKg, vm.latestBodyFatPercent),
+            profile = TrainingContext.profile(unit, vm.effectiveBodyWeightKg, vm.latestBodyFatPercent),
             performances = TrainingContext.performancesOf(routine.exercises.map { it.exerciseId to it.exerciseTitle }, history, unit),
             weekly = TrainingContext.weeklySummary(history, 4, now, unit) { id, title -> vm.findExercise(id, title)?.primaryMuscle },
             otherRoutines = vm.routines.filter { it.id != routine.id }.takeIf { it.isNotEmpty() }
@@ -525,7 +525,7 @@ class AiAssistController(private val vm: LiftTrackerViewModel, private val scope
         val prompt = AssistPrompts.setupRoutines(
             answers = answers,
             unit = unit,
-            profile = TrainingContext.profile(unit, vm.latestWeightKg, vm.latestBodyFatPercent),
+            profile = TrainingContext.profile(unit, vm.effectiveBodyWeightKg, vm.latestBodyFatPercent),
             training = if (answers.useHistory) TrainingContext.trainingBlock(ai.dataSource, System.currentTimeMillis() / 1000) else "",
             library = libraryBlock(),
         )

@@ -168,7 +168,7 @@ private fun bucketCount(period: StatPeriod): Int = when (period) {
 // ---------------------------------------------------------------- shared pieces
 
 @Composable
-private fun ProfileCard(content: @Composable ColumnScope.() -> Unit) {
+internal fun ProfileCard(content: @Composable ColumnScope.() -> Unit) {
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -180,7 +180,7 @@ private fun ProfileCard(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun SectionTitle(text: String) {
+internal fun SectionTitle(text: String) {
     Text(text, color = OnSurface, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
 }
 
@@ -414,7 +414,7 @@ internal fun bodyRegionShares(load: Map<BodyMuscle, Double>): Map<Muscle, Float>
 
 /** Front and back figures; a muscle is coloured by its share of the most-trained muscle's sets. */
 @Composable
-internal fun BodyHeatmap(load: Map<BodyMuscle, Double>) {
+internal fun BodyHeatmap(load: Map<BodyMuscle, Double>, gender: BodyGender = BodyGender.Male) {
     val skin = lerp(CardBg, Muted, 0.16f)
     val idle = lerp(CardBg, Muted, 0.32f)
     val hot = Primary
@@ -435,7 +435,7 @@ internal fun BodyHeatmap(load: Map<BodyMuscle, Double>) {
     ) {
         listOf(BodySide.Front, BodySide.Back).forEach { side ->
             BodyView(
-                gender = BodyGender.Male,
+                gender = gender,
                 side = side,
                 modifier = Modifier.weight(1f).fillMaxHeight(),
                 highlights = highlights,
@@ -673,6 +673,8 @@ internal fun ProfileScreen(viewModel: LiftTrackerViewModel) {
             }
         }
 
+        item(key = "body") { BodyDataCard(viewModel) }
+
         item(key = "dashboard") {
             ProfileCard {
                 SectionTitle("Workout summary")
@@ -697,7 +699,7 @@ internal fun ProfileScreen(viewModel: LiftTrackerViewModel) {
             ProfileCard {
                 SectionTitle("Muscles worked")
                 Text(bucketTitle(bucket, period) + " · working sets per muscle", color = Muted, fontSize = 12.sp)
-                BodyHeatmap(muscleLoad)
+                BodyHeatmap(muscleLoad, viewModel.bodyGender)
                 MuscleSetsList(muscleLoad, limit = 6)
             }
         }
@@ -722,7 +724,7 @@ private fun ProfileNavButton(title: String, subtitle: String, modifier: Modifier
 
 /** Full-screen page with a back bar, opened from the Profile tab. */
 @Composable
-private fun ProfileLayerScaffold(
+internal fun ProfileLayerScaffold(
     title: String,
     onBack: () -> Unit,
     fixedHeader: (@Composable () -> Unit)? = null,
@@ -750,7 +752,7 @@ private fun ProfileLayerScaffold(
             }
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().testTag("profile_layer_list"),
                 contentPadding = PaddingValues(start = 14.dp, top = 12.dp, end = 14.dp, bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 content = content,
@@ -765,6 +767,7 @@ internal fun ProfileLayerHost(viewModel: LiftTrackerViewModel) {
         ProfileLayer.STATISTICS -> StatisticsLayerScreen(viewModel)
         ProfileLayer.MONTHLY_REPORT -> MonthlyReportLayerScreen(viewModel)
         ProfileLayer.CALENDAR -> CalendarLayerScreen(viewModel)
+        ProfileLayer.BODY_DATA -> BodyDataLayerScreen(viewModel)
         null -> Unit
     }
 }
@@ -902,7 +905,7 @@ private fun MonthlyReportLayerScreen(viewModel: LiftTrackerViewModel) {
         item(key = "body") {
             ProfileCard {
                 SectionTitle("Main muscle groups")
-                BodyHeatmap(muscleLoad)
+                BodyHeatmap(muscleLoad, viewModel.bodyGender)
                 MuscleSetsList(muscleLoad)
             }
         }

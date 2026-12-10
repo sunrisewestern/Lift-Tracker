@@ -2687,6 +2687,14 @@ private fun ActiveWorkoutSessionLayer(viewModel: LiftTrackerViewModel) {
     }
 }
 
+private fun measurementLabel(unit: String): String = when (unit) {
+    "kg" -> "Weight"
+    "%" -> "Body fat"
+    "cm" -> "Height"
+    "bpm" -> "Resting heart rate"
+    else -> unit
+}
+
 /** Asks whether a workout should update the routine it came from or become a new routine. */
 @Composable
 private fun RoutineSaveChoiceDialog(
@@ -7480,9 +7488,10 @@ private fun HealthConnectSettingsContent(viewModel: LiftTrackerViewModel) {
     }
     Spacer(modifier = Modifier.height(8.dp))
     if (viewModel.bodyMeasurements.isEmpty()) {
-        Text("No weight or body fat records synced yet.", color = TextSecondary, fontSize = 12.sp)
+        Text("No body measurements synced yet.", color = TextSecondary, fontSize = 12.sp)
     }
-    viewModel.bodyMeasurements.take(6).forEach { bm ->
+    // Newest of each kind: daily resting heart rates would otherwise fill the list.
+    viewModel.bodyMeasurements.distinctBy { it.unit }.forEach { bm ->
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -7490,7 +7499,7 @@ private fun HealthConnectSettingsContent(viewModel: LiftTrackerViewModel) {
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "${if (bm.unit == "kg") "Weight" else "Body fat"}: ${bm.value} ${bm.unit} (${bm.dateLabel})",
+                text = "${measurementLabel(bm.unit)}: ${String.format(Locale.US, "%.1f", bm.value).removeSuffix(".0")} ${bm.unit} (${bm.dateLabel})",
                 color = TextPrimary,
                 fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold

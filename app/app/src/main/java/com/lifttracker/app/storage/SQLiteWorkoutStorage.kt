@@ -7,6 +7,8 @@ import com.lifttracker.app.domain.ExerciseMeasure
 import com.lifttracker.app.domain.HeartRateSamplePoint
 import com.lifttracker.app.domain.RepType
 import com.lifttracker.app.domain.SetType
+import com.lifttracker.app.domain.WorkoutEvent
+import com.lifttracker.app.domain.WorkoutEventType
 import com.lifttracker.app.domain.WorkoutExerciseEntry
 import com.lifttracker.app.domain.WorkoutMechanics
 import com.lifttracker.app.domain.WorkoutSession
@@ -172,6 +174,16 @@ class SQLiteWorkoutStorage(private val context: Context) {
                 put("syncedToHealthConnect", session.syncedToHealthConnect)
                 put("archived", session.archived)
                 if (session.routineId.isNotBlank()) put("routineId", session.routineId)
+                if (session.events.isNotEmpty()) {
+                    // Compact: [type, time, exercise entry id, set id] per event.
+                    val eventArray = JSONArray()
+                    session.events.forEach { event ->
+                        eventArray.put(
+                            JSONArray().put(event.type.code).put(event.atEpochMs).put(event.exerciseEntryId).put(event.setId)
+                        )
+                    }
+                    put("events", eventArray)
+                }
                 if (session.heartRateSamples.isNotEmpty()) {
                     val hrArray = JSONArray()
                     for (sample in session.heartRateSamples) {
@@ -186,6 +198,15 @@ class SQLiteWorkoutStorage(private val context: Context) {
                 endTime = session.endTimeEpochSeconds,
                 json = root.toString()
             )
+        }
+
+        private fun parseEvents(array: JSONArray?): List<WorkoutEvent> {
+            if (array == null) return emptyList()
+            return (0 until array.length()).mapNotNull { i ->
+                val item = array.optJSONArray(i) ?: return@mapNotNull null
+                val type = WorkoutEventType.fromCode(item.optString(0)) ?: return@mapNotNull null
+                WorkoutEvent(type, item.optLong(1), item.optString(2, ""), item.optString(3, ""))
+            }
         }
 
         fun deserializeWorkoutSession(row: StoredWorkoutRow): WorkoutSession? {
@@ -248,7 +269,8 @@ class SQLiteWorkoutStorage(private val context: Context) {
                     syncedToHealthConnect = root.optBoolean("syncedToHealthConnect", false),
                     archived = root.optBoolean("archived", false),
                     heartRateSamples = heartRateSamples,
-                    routineId = root.optString("routineId", "")
+                    routineId = root.optString("routineId", ""),
+                    events = parseEvents(root.optJSONArray("events"))
                 )
             }.getOrNull()
         }
